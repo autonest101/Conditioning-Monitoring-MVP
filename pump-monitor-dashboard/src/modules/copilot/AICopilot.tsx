@@ -1,49 +1,212 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import {
   Brain,
   ChevronRight,
   ChevronLeft,
-  AlertTriangle,
-  Target,
-  DollarSign,
-  Clock,
-  Sparkles,
-  Shield,
-  Zap,
-  FileText,
+  Send,
+  Loader2,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
-import { Badge } from "../../components/ui/badge";
-import { Progress } from "../../components/ui/progress";
-import type { AICopilotState } from "../../types";
-import { getAICopilotState, generateMaintenancePlan } from "../../services/ai/fleetIntelligence";
+import { Input } from "../../components/ui/input";
+import { supabase } from "../../lib/supabaseClient";
+import { applyTenantFilter, getEffectiveTenantId } from "../../lib/tenant";
+import {
+  edgeFunctionUrl,
+  supabaseAnonKeyPublic,
+} from "../../lib/supabaseClient";
 
-interface AICopilotProps {
-  onGeneratePlan?: () => void;
-}
+const UNASSIGNED_TENANT = "00000000-0000-0000-0000-000000000000";
 
-export function AICopilot({ onGeneratePlan }: AICopilotProps) {
+type ChatMessage = { role: "user" | "ai"; text: string };
+
+export function AICopilot() {
   const [isExpanded, setIsExpanded] = useState(false);
-  const [copilotState, setCopilotState] = useState<AICopilotState | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [generatingPlan, setGeneratingPlan] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+
+  const pumpIdFromRoute = useMemo(() => {
+    if (location.pathname === "/pumps") {
+      return searchParams.get("id")?.trim() ?? "";
+    }
+    if (location.pathname.startsWith("/insights")) {
+      return searchParams.get("asset")?.trim() ?? "";
+    }
+    return "";
+  }, [location.pathname, searchParams]);
+
+  const [pumpLabel, setPumpLabel] = useState<string | null>(null);
 
   useEffect(() => {
-    const loadCopilotState = async () => {
-      const state = await getAICopilotState();
-      setCopilotState(state);
-      setLoading(false);
+    if (!supabase || !pumpIdFromRoute) {
+      setPumpLabel(null);
+      return;
+    }
+    let cancelled = false;
+    const pq = applyTenantFilter(
+      supabase.from("pumps").select("name").eq("id", pumpIdFromRoute)
+    );
+    void pq
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!cancelled) setPumpLabel(data?.name?.trim() ?? null);
+      });
+    return () => {
+      cancelled = true;
     };
-    loadCopilotState();
-  }, []);
+  }, [pumpIdFromRoute]);
 
-  const handleGeneratePlan = async () => {
-    setGeneratingPlan(true);
-    await generateMaintenancePlan();
-    setGeneratingPlan(false);
-    onGeneratePlan?.();
-  };
+  const send = useCallback(async () => {
+    const trimmed = input.trim();
+    if (!trimmed || sending) return;
+
+    setFetchError(null);
+    setSending(true);
+
+    const pump_id = pumpIdFromRoute;
+    if (!pump_id) {
+      setFetchError(
+        "Open Asset Details or AI Insights with an asset selected to scope Copilot."
+      );
+      setSending(false);
+      return;
+    }
+
+    try {
+      let readings: unknown[] = [];
+      let features: unknown = null;
+      let insights: unknown = null;
+      let alerts: unknown[] = [];
+      if (supabase) {
+        const featuresQ = applyTenantFilter(
+          supabase
+            .from("pump_features")
+            .select("*")
+            .eq("pump_id", pump_id)
+            .order("created_at", { ascending: false })
+            .limit(1)
+        ).maybeSingle();
+
+        const insightsQ = applyTenantFilter(
+          supabase
+            .from("pump_insights")
+            .select("*")
+            .eq("pump_id", pump_id)
+            .order("generated_at", { ascending: false })
+            .limit(1)
+        ).maybeSingle();
+
+        const alertsQ = applyTenantFilter(
+          supabase
+            .from("alerts")
+            .select("*")
+            .eq("pump_id", pump_id)
+            .eq("status", "OPEN")
+            .order("created_at", { ascending: false })
+            .limit(50)
+        );
+
+        const [readRes, featRes, insRes, alertRes] = await Promise.all([
+          applyTenantFilter(
+            supabase
+              .from("pump_readings")
+              .select("*")
+              .eq("pump_id", pump_id)
+              .order("created_at", { ascending: false })
+              .limit(50)
+          ),
+          featuresQ,
+          insightsQ,
+          alertsQ,
+        ]);
+
+        readings = readRes.data ?? [];
+        features = featRes.data ?? null;
+        insights = insRes.data ?? null;
+        alerts = alertRes.data ?? [];
+      }
+
+      const url = edgeFunctionUrl("ai-copilot");
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+
+      if (supabase) {
+        const { data: sessWrap } = await supabase.auth.getSession();
+        const access = sessWrap.session?.access_token;
+        if (access) {
+          headers.Authorization = `Bearer ${access}`;
+        } else if (supabaseAnonKeyPublic) {
+          headers.Authorization = `Bearer ${supabaseAnonKeyPublic}`;
+        }
+      } else if (supabaseAnonKeyPublic) {
+        headers.Authorization = `Bearer ${supabaseAnonKeyPublic}`;
+      }
+      if (supabaseAnonKeyPublic) {
+        headers.apikey = supabaseAnonKeyPublic;
+      }
+
+      const rawTid = getEffectiveTenantId();
+      const tenant_id =
+        rawTid && rawTid !== UNASSIGNED_TENANT ? rawTid : "";
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          pump_id,
+          tenant_id,
+          question: trimmed,
+          context: {
+            last_50_readings: readings,
+            latest_features: features,
+            latest_insights: insights,
+            open_alerts: alerts,
+          },
+        }),
+      });
+
+      let answer = "No response.";
+      try {
+        const data = (await res.json()) as { answer?: string; error?: string };
+        if (!res.ok) {
+          answer = data.error ?? `Request failed (${res.status})`;
+        } else {
+          answer = data.answer ?? JSON.stringify(data);
+        }
+      } catch {
+        answer = res.ok ? "Invalid response from server." : `Error ${res.status}`;
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        { role: "user", text: trimmed },
+        { role: "ai", text: answer },
+      ]);
+      setInput("");
+    } catch (e) {
+      setFetchError(e instanceof Error ? e.message : "Request failed");
+    } finally {
+      setSending(false);
+    }
+  }, [input, pumpIdFromRoute, sending]);
+
+  useEffect(() => {
+    if (!isExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        void send();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isExpanded, send]);
 
   return (
     <>
@@ -60,6 +223,7 @@ export function AICopilot({ onGeneratePlan }: AICopilotProps) {
           )}
         >
           <button
+            type="button"
             onClick={() => setIsExpanded(!isExpanded)}
             className="absolute -left-3 top-1/2 -translate-y-1/2 z-10 rounded-full bg-primary p-1.5 text-primary-foreground shadow-lg hover:bg-primary/90 transition-colors"
           >
@@ -78,173 +242,78 @@ export function AICopilot({ onGeneratePlan }: AICopilotProps) {
               <div className="writing-mode-vertical text-xs font-medium text-muted-foreground rotate-180">
                 AI Copilot
               </div>
-              {copilotState && (
-                <div className="flex flex-col items-center gap-2 mt-auto mb-4">
-                  <div
-                    className={cn(
-                      "w-2 h-2 rounded-full",
-                      copilotState.urgentRecommendation.priority === "critical"
-                        ? "bg-destructive animate-pulse"
-                        : "bg-warning"
-                    )}
-                  />
-                  <span className="text-[10px] text-muted-foreground">
-                    {copilotState.confidenceScore}%
-                  </span>
-                </div>
-              )}
             </div>
           ) : (
             <div className="flex flex-col h-full overflow-hidden">
-              <div className="p-4 border-b flex items-center gap-3">
+              <div className="p-4 border-b flex items-center gap-3 shrink-0">
                 <div className="rounded-xl bg-primary/20 p-2">
                   <Brain className="h-5 w-5 text-primary" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="font-semibold">AI Copilot</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Reliability Intelligence
+                  <p className="text-xs text-muted-foreground truncate">
+                    {pumpIdFromRoute
+                      ? `Pump: ${pumpLabel ?? pumpIdFromRoute}`
+                      : "Open Asset Details or Insights with an asset"}
                   </p>
                 </div>
-                <Badge variant="outline" className="ml-auto text-xs">
-                  <Sparkles className="h-3 w-3 mr-1" />
-                  Active
-                </Badge>
               </div>
 
-              {loading ? (
-                <div className="flex-1 p-4 space-y-4">
-                  {[...Array(4)].map((_, i) => (
-                    <div key={i} className="h-24 bg-muted/50 rounded-xl animate-pulse" />
-                  ))}
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 no-scrollbar">
+                {messages.length === 0 && (
+                  <p className="text-sm text-muted-foreground">
+                    Ask about this pump&apos;s condition, alerts, or maintenance.
+                  </p>
+                )}
+                {messages.map((m, i) => (
+                  <div
+                    key={i}
+                    className={cn(
+                      "rounded-lg px-3 py-2 text-sm",
+                      m.role === "user"
+                        ? "bg-primary/15 ml-4"
+                        : "bg-muted/60 mr-4"
+                    )}
+                  >
+                    <span className="text-[10px] uppercase text-muted-foreground block mb-1">
+                      {m.role === "user" ? "You" : "Assistant"}
+                    </span>
+                    <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                  </div>
+                ))}
+              </div>
+
+              {fetchError && (
+                <p className="px-4 text-xs text-destructive">{fetchError}</p>
+              )}
+
+              <div className="p-4 border-t space-y-2 shrink-0">
+                <div className="flex gap-2">
+                  <Input
+                    value={input}
+                    onChange={(e) => setInput(e.target.value)}
+                    placeholder="Ask a question..."
+                    disabled={sending}
+                    className="flex-1"
+                  />
+                  <Button
+                    type="button"
+                    size="icon"
+                    onClick={() => void send()}
+                    disabled={sending || !input.trim()}
+                  >
+                    {sending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4" />
+                    )}
+                  </Button>
                 </div>
-              ) : copilotState ? (
-                <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
-                  <div className="rounded-xl bg-gradient-to-br from-muted/50 to-muted/30 p-4 border">
-                    <div className="flex items-start gap-2 mb-2">
-                      <Shield className="h-4 w-4 text-primary mt-0.5" />
-                      <p className="text-sm font-medium">System Summary</p>
-                    </div>
-                    <p className="text-xs text-muted-foreground leading-relaxed">
-                      {copilotState.systemSummary}
-                    </p>
-                  </div>
-
-                  <div className="rounded-xl bg-gradient-to-br from-destructive/10 to-destructive/5 border border-destructive/20 p-4">
-                    <div className="flex items-center gap-2 mb-3">
-                      <Target className="h-4 w-4 text-destructive" />
-                      <p className="text-sm font-medium">Top Risk Asset</p>
-                    </div>
-                    <div className="space-y-2">
-                      <p className="font-semibold">{copilotState.topRiskAsset.name}</p>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-muted-foreground">Risk Score</span>
-                        <span className="font-medium text-destructive">
-                          {copilotState.topRiskAsset.riskScore}/100
-                        </span>
-                      </div>
-                      <Progress
-                        value={copilotState.topRiskAsset.riskScore}
-                        className="h-1.5"
-                        indicatorClassName="bg-destructive"
-                      />
-                      <p className="text-xs text-muted-foreground mt-2">
-                        {copilotState.topRiskAsset.primaryConcern}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-gradient-to-br from-warning/10 to-warning/5 border border-warning/20 p-4">
-                    <div className="flex items-center gap-2 mb-3">
-                      <AlertTriangle className="h-4 w-4 text-warning" />
-                      <p className="text-sm font-medium">Urgent Recommendation</p>
-                      <Badge
-                        variant={
-                          copilotState.urgentRecommendation.priority === "critical"
-                            ? "destructive"
-                            : "warning"
-                        }
-                        className="ml-auto text-[10px]"
-                      >
-                        {copilotState.urgentRecommendation.priority}
-                      </Badge>
-                    </div>
-                    <p className="text-sm">{copilotState.urgentRecommendation.action}</p>
-                    <div className="flex items-center gap-1 mt-2 text-xs text-muted-foreground">
-                      <Clock className="h-3 w-3" />
-                      <span>{copilotState.urgentRecommendation.deadline}</span>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-gradient-to-br from-primary/10 to-primary/5 border border-primary/20 p-4">
-                    <div className="flex items-center gap-2 mb-3">
-                      <Zap className="h-4 w-4 text-primary" />
-                      <p className="text-sm font-medium">Confidence Score</p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <div className="flex-1">
-                        <Progress
-                          value={copilotState.confidenceScore}
-                          className="h-2"
-                          indicatorClassName="bg-primary"
-                        />
-                      </div>
-                      <span className="text-lg font-bold text-primary">
-                        {copilotState.confidenceScore}%
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-gradient-to-br from-success/10 to-success/5 border border-success/20 p-4">
-                    <div className="flex items-center gap-2 mb-3">
-                      <DollarSign className="h-4 w-4 text-success" />
-                      <p className="text-sm font-medium">Business Impact</p>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 text-center">
-                      <div>
-                        <p className="text-lg font-bold text-success">
-                          ${(copilotState.businessImpact.potentialSavings / 1000).toFixed(0)}K
-                        </p>
-                        <p className="text-[10px] text-muted-foreground">Savings</p>
-                      </div>
-                      <div>
-                        <p className="text-lg font-bold text-success">
-                          {copilotState.businessImpact.downtimeReduction}%
-                        </p>
-                        <p className="text-[10px] text-muted-foreground">Less Downtime</p>
-                      </div>
-                      <div>
-                        <p className="text-lg font-bold text-success">
-                          {copilotState.businessImpact.riskReduction}%
-                        </p>
-                        <p className="text-[10px] text-muted-foreground">Risk Reduced</p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-
-              <div className="p-4 border-t">
-                <Button
-                  className="w-full gap-2"
-                  onClick={handleGeneratePlan}
-                  disabled={generatingPlan}
-                >
-                  {generatingPlan ? (
-                    <>
-                      <div className="h-4 w-4 border-2 border-primary-foreground/30 border-t-primary-foreground rounded-full animate-spin" />
-                      Generating...
-                    </>
-                  ) : (
-                    <>
-                      <FileText className="h-4 w-4" />
-                      Generate Maintenance Plan
-                    </>
-                  )}
-                </Button>
-                <p className="text-[10px] text-center text-muted-foreground mt-2">
-                  AI-optimized action plan based on current fleet state
-                </p>
+                {!supabaseAnonKeyPublic && (
+                  <p className="text-[10px] text-muted-foreground">
+                    Set VITE_SUPABASE_ANON_KEY for authenticated Edge calls.
+                  </p>
+                )}
               </div>
             </div>
           )}

@@ -11,7 +11,12 @@ import {
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import type { FleetRiskMetrics } from "../../types";
-import { getFleetRiskMetrics } from "../../services/ai/fleetIntelligence";
+import { fetchFleetRiskMetrics } from "../../services/supabase/intelligenceData";
+
+type RiskRadarProps = {
+  /** When set, loads the latest snapshot for this fleet (matches `fleet_risk_snapshots.fleet_id`). */
+  fleetId?: string | null;
+};
 
 function MetricCard({
   title,
@@ -160,31 +165,55 @@ function FleetRiskGauge({ score, trend }: { score: number; trend: string }) {
   );
 }
 
+const MAINTENANCE_CHART_PLOT_PX = 72;
+
 function MaintenanceLoadChart({
   data,
 }: {
   data: FleetRiskMetrics["maintenanceLoadForecast"];
 }) {
-  const maxValue = Math.max(data.week1, data.week2, data.week3, data.week4);
+  const w = (n: number | undefined | null) =>
+    Number.isFinite(Number(n)) ? Math.max(0, Number(n)) : 0;
+  const w1 = w(data.week1);
+  const w2 = w(data.week2);
+  const w3 = w(data.week3);
+  const w4 = w(data.week4);
   const weeks = [
-    { label: "W1", value: data.week1 },
-    { label: "W2", value: data.week2 },
-    { label: "W3", value: data.week3 },
-    { label: "W4", value: data.week4 },
+    { label: "W1", value: w1 },
+    { label: "W2", value: w2 },
+    { label: "W3", value: w3 },
+    { label: "W4", value: w4 },
   ];
+  const peak = Math.max(w1, w2, w3, w4);
+
+  /** Pixel heights — % heights break inside flex columns without a definite block size (bars looked like 1px lines). */
+  const barHeightPx = (v: number) => {
+    const h = MAINTENANCE_CHART_PLOT_PX;
+    if (peak <= 0) return Math.round(h * 0.28);
+    if (v <= 0) return 8;
+    return Math.max(10, Math.round((v / peak) * h));
+  };
 
   return (
     <div className="space-y-2">
       <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
         Maintenance Load (Hours)
       </p>
-      <div className="flex items-end gap-2 h-16">
+      <div className="flex gap-1.5">
         {weeks.map((week) => (
-          <div key={week.label} className="flex-1 flex flex-col items-center gap-1">
+          <div key={week.label} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+            <span className="text-[10px] font-semibold tabular-nums leading-none text-foreground">
+              {week.value}
+            </span>
             <div
-              className="w-full bg-gradient-to-t from-primary to-primary/60 rounded-t transition-all duration-500"
-              style={{ height: `${(week.value / maxValue) * 100}%` }}
-            />
+              className="flex w-full flex-col items-center justify-end"
+              style={{ height: MAINTENANCE_CHART_PLOT_PX }}
+            >
+              <div
+                className="w-full max-w-[2.25rem] rounded-t-md bg-gradient-to-t from-primary to-primary/65 shadow-sm transition-all duration-500"
+                style={{ height: barHeightPx(week.value) }}
+              />
+            </div>
             <span className="text-[10px] text-muted-foreground">{week.label}</span>
           </div>
         ))}
@@ -193,18 +222,25 @@ function MaintenanceLoadChart({
   );
 }
 
-export function RiskRadar() {
+export function RiskRadar({ fleetId }: RiskRadarProps) {
   const [metrics, setMetrics] = useState<FleetRiskMetrics | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     const loadMetrics = async () => {
-      const data = await getFleetRiskMetrics();
-      setMetrics(data);
-      setLoading(false);
+      setLoading(true);
+      const data = await fetchFleetRiskMetrics(fleetId ?? undefined);
+      if (!cancelled) {
+        setMetrics(data);
+        setLoading(false);
+      }
     };
-    loadMetrics();
-  }, []);
+    void loadMetrics();
+    return () => {
+      cancelled = true;
+    };
+  }, [fleetId]);
 
   if (loading || !metrics) {
     return (

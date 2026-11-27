@@ -18,8 +18,13 @@ export function PumpSelector({
   selectedPumpId,
   onPumpChange,
 }: PumpSelectorProps) {
+  if (pumps.length === 0) return null;
+  const value = pumps.some((p) => p.id === selectedPumpId)
+    ? selectedPumpId
+    : pumps[0].id;
+
   return (
-    <Select value={selectedPumpId} onValueChange={onPumpChange}>
+    <Select value={value} onValueChange={onPumpChange}>
       <SelectTrigger className="w-[280px]">
         <SelectValue placeholder="Select a pump" />
       </SelectTrigger>

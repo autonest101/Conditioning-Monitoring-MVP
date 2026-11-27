@@ -1,0 +1,136 @@
+record_category,location_or_table,identifier_or_column,data_type_or_shape,purpose_or_role,linked_supabase_table,linked_column_or_json_path,join_filter_or_link_rule,primary_react_sources,notes_for_reviewers
+CLIENT_ENV,Vite import.meta.env,VITE_SUPABASE_URL,string URL,Supabase REST/WebSocket endpoint,N/A,N/A,N/A,src/lib/supabaseClient.ts,Strips trailing /functions path when present.
+CLIENT_ENV,Vite import.meta.env,VITE_SUPABASE_ANON_KEY,string JWT,PostgREST auth + RLS as anon,N/A,N/A,N/A,src/lib/supabaseClient.ts,If unset supabase client is null; app shows configure message.
+CLIENT_ENV,Vite import.meta.env,VITE_TENANT_ID,string UUID or empty,Workspace scoping,public.*,tenant_id,.or("tenant_id.eq.{TENANT_ID},tenant_id.is.null") when non-empty,src/lib/tenant.ts + data fetches,Empty = no tenant OR filter on queries.
+CLIENT_STORAGE,localStorage,theme,string dark|light,UI theme persistence,N/A,N/A,N/A,src/components/layout/Header.tsx,No server sync.
+CLIENT_STORAGE,localStorage,planner_lifecycle_v2,JSON object map taskKey to OPEN|IN_PROGRESS|COMPLETED,Planner card lifecycle overlay for ALERT/AI rows,N/A,N/A,N/A,src/pages/Planner.tsx,Not written to Supabase; can diverge from alerts.status or maintenance_tasks.status.
+CLIENT_STORAGE,localStorage,failure_mode_library_cache_v1,JSON {fetchedAt;data},5 min client cache of failure library,N/A,failure_mode_library,read-through,src/services/supabase/intelligenceData.ts,Cache invalidation is TTL only.
+CLIENT_URL,/insights searchParams,fleet,string UUID,Fleet filter for pump list,fleets,id,Match pumps.fleet_id when fleets exist,src/pages/Insights.tsx,Lost on hard nav without query string.
+CLIENT_URL,/insights searchParams,asset,string pumps.id,Selected pump for insights + timeline,pumps,id,eq pumps.id,src/pages/Insights.tsx,Also drives RiskTimeline fetch by pump_id.
+CLIENT_URL,/analytics searchParams,pump_id,string pumps.id,Chart scope,pumps,id,eq pumps.id,src/pages/Analytics.tsx,
+CLIENT_URL,/pumps searchParams,pump_id,string pumps.id,Asset detail selection,pumps,id,eq pumps.id,src/pages/PumpDetails.tsx,
+CLIENT_CONTEXT,React (unused wiring),TenantContext.tenantId,string,Placeholder context default empty,N/A,N/A,N/A,src/context/TenantContext.tsx,Actual tenant filter uses TENANT_ID from env (tenant.ts); context not wired in App root.
+CLIENT_STATE,Multiple components,useState/useMemo/ref,ephemeral,Form fields selections loading flags,N/A,N/A,N/A,All pages,Reset on refresh unless URL/localStorage above.
+DERIVED_APP,fetchFleetRiskMetrics,fleet_risk_snapshots row pick,logic,Choose snapshot row after query,public.fleet_risk_snapshots,"id,fleet_id,tenant_id,created_at",Order created_at desc limit 40 then client pick by fleet_id match then null fleet_id,src/services/supabase/intelligenceData.ts,Avoids chained double-.or tenant+fleet on same request.
+DERIVED_APP,fetchAssetRiskTimeline,synthesized timeline,AssetRiskTimeline,isSynthesized when no usable asset_risk_timelines.payload.stages,public.pump_insights,"degradation_stage,severity,overall_risk_score,health_score,forecast_days_to_failure,generated_at",pump_id eq asset id,src/services/supabase/intelligenceData.ts,UI shows note when derived from insight not DB payload.
+DERIVED_APP,deriveFleetMetricsFromInsights,FleetRiskMetrics,object,When no fleet_risk_snapshots rows,public.pump_insights,latest per pump in fleet scope,pump_id in fleet pumps,src/services/supabase/intelligenceData.ts,Synthetic maintenance_load from severity mix.
+SUPABASE,public.alert_contacts,id,uuid PK,Contact row identity,N/A,N/A,N/A,src/pages/Settings.tsx,
+SUPABASE,public.alert_contacts,name,text,Display + validation,N/A,N/A,N/A,src/pages/Settings.tsx,
+SUPABASE,public.alert_contacts,email,text,Display + validation,N/A,N/A,N/A,src/pages/Settings.tsx,
+SUPABASE,public.alert_contacts,phone,text,Optional,N/A,N/A,N/A,src/pages/Settings.tsx,
+SUPABASE,public.alert_contacts,channel,text,User-provided channel label,N/A,N/A,N/A,src/pages/Settings.tsx,Base migration used role text; align channel vs role if legacy DB.
+SUPABASE,public.alert_contacts,created_at,timestamp,Sort display,N/A,N/A,N/A,src/pages/Settings.tsx,App assumes timestamptz-compatible ISO strings.
+SUPABASE,public.alert_contacts,tenant_id,uuid,RLS + insert filter,fleets/tenants,tenant_id,.or tenant filter on read,src/pages/Settings.tsx,Insert spreads TENANT_ID when set.
+SUPABASE,public.alert_history,id,uuid PK,Audit row,N/A,N/A,N/A,src/pages/Alerts.tsx,
+SUPABASE,public.alert_history,alert_id,uuid,Parent alert,public.alerts,id,eq alerts.id,src/pages/Alerts.tsx,Logical FK; enforce in DB for integrity.
+SUPABASE,public.alert_history,old_status,text,Previous status,N/A,N/A,N/A,src/pages/Alerts.tsx,
+SUPABASE,public.alert_history,new_status,text,New status,N/A,N/A,N/A,src/pages/Alerts.tsx,
+SUPABASE,public.alert_history,changed_at,timestamp,When transition occurred,N/A,N/A,N/A,src/pages/Alerts.tsx,
+SUPABASE,public.alert_history,tenant_id,uuid,Tenant scope,N/A,N/A,.or tenant filter,src/pages/Alerts.tsx,
+SUPABASE,public.alerts,id,uuid PK,Alert identity,N/A,N/A,N/A,"Dashboard;Alerts;Header;Planner;PumpDetails;Copilot;AIInsightsPanel",
+SUPABASE,public.alerts,severity,text,Badge + sorting,N/A,N/A,N/A,Multiple,UI maps critical/high/medium/low and variants.
+SUPABASE,public.alerts,message,text,Body copy,N/A,N/A,N/A,Multiple,
+SUPABASE,public.alerts,status,text,Workflow OPEN ACKNOWLEDGED RESOLVED etc,N/A,N/A,N/A,src/pages/Alerts.tsx,Planner maps some statuses to OPEN for cards.
+SUPABASE,public.alerts,created_at,timestamp,Timeline ordering,N/A,N/A,N/A,Multiple,
+SUPABASE,public.alerts,tenant_id,uuid,Scope,N/A,N/A,.or tenant filter,Multiple,
+SUPABASE,public.alerts,pump_id,uuid,Asset link,public.pumps,id,eq pumps.id,Multiple,UI resolves pump name via pumps list; must match pumps.id type in DB.
+SUPABASE,public.alerts,module_id,uuid,Optional hardware link,public.modules,id,optional eq,src/pages/Alerts.tsx (if used),Verify UI usage; nullable safe.
+SUPABASE,public.alerts,type,text,Category vibration temperature health maintenance,N/A,N/A,N/A,Multiple,
+SUPABASE,public.alerts,title,text,Short heading,N/A,N/A,N/A,Multiple,
+SUPABASE,public.alerts,acknowledged_at,timestamp,Optional lifecycle,N/A,N/A,N/A,Alerts page if displayed,
+SUPABASE,public.alerts,resolved_at,timestamp,Optional lifecycle,N/A,N/A,N/A,Alerts page if displayed,
+SUPABASE,public.alerts,metadata,jsonb,Extensible payload,N/A,N/A,N/A,Future UI,Keep JSON serializable; avoid huge blobs for perf.
+SUPABASE,public.app_users,id,uuid PK,User row,N/A,N/A,N/A,src/pages/Settings.tsx,
+SUPABASE,public.app_users,tenant_id,uuid,Tenant membership,public.tenants,id,logical FK,src/pages/Settings.tsx,Migration 20260331120000 had no tenant_id; add if multi-tenant directory required.
+SUPABASE,public.app_users,email,text,Login identity display,N/A,N/A,N/A,src/pages/Settings.tsx,
+SUPABASE,public.app_users,display_name,text,Display,N/A,N/A,N/A,src/pages/Settings.tsx,
+SUPABASE,public.app_users,role,text,Authorization label,N/A,N/A,N/A,src/pages/Settings.tsx,No RBAC enforcement in UI yet.
+SUPABASE,public.app_users,created_at,timestamp,Sort,N/A,N/A,N/A,src/pages/Settings.tsx,
+SUPABASE,public.asset_risk_timelines,id,uuid,Row id (live schema),N/A,N/A,N/A,Repo migration used pump_id TEXT PK only; reconcile PK strategy in DB.
+SUPABASE,public.asset_risk_timelines,payload,jsonb,Risk timeline stages + meta,N/A,stages or nested payload.stages,pump_id eq asset,src/services/supabase/intelligenceData.ts,Also reads progression history timeline arrays; empty stages triggers synthesis from pump_insights.
+SUPABASE,public.asset_risk_timelines,created_at,timestamp,Ordering,N/A,N/A,N/A,intelligenceData.ts selects updated_at if column exists; align column names in DB.
+SUPABASE,public.asset_risk_timelines,tenant_id,uuid,Scope,N/A,N/A,.or tenant filter,src/services/supabase/intelligenceData.ts,
+SUPABASE,public.asset_risk_timelines,pump_id,uuid,Asset key,public.pumps,id,eq pumps.id,src/services/supabase/intelligenceData.ts,Must equal URL asset id for Insights.
+SUPABASE,public.failure_mode_library,id,uuid PK,Row identity,N/A,N/A,N/A,src/pages/FailureIntelligence.tsx,
+SUPABASE,public.failure_mode_library,failure_type,text UNIQUE,Library key,N/A,N/A,N/A,intelligenceData.ts,Must match allowed FailureTypeLibrary type union in UI.
+SUPABASE,public.failure_mode_library,sort_order,integer,Display order,N/A,N/A,order sort_order asc,intelligenceData.ts,
+SUPABASE,public.failure_mode_library,document,jsonb,Full FailureTypeLibrary JSON,N/A,N/A,N/A,intelligenceData.ts,Invalid shape skips row in mapper.
+SUPABASE,public.failure_mode_library,created_at,timestamp,Metadata,N/A,N/A,N/A,intelligenceData.ts,
+SUPABASE,public.fleet_risk_snapshots,id,uuid PK,Snapshot row,N/A,N/A,N/A,intelligenceData.ts + FleetDashboard,
+SUPABASE,public.fleet_risk_snapshots,risk_score,numeric,Fleet gauge,N/A,N/A,N/A,intelligenceData.ts,Also accepts legacy fleet_risk_score column name via mapper.
+SUPABASE,public.fleet_risk_snapshots,trend,text,Risk direction,N/A,N/A,N/A,intelligenceData.ts,Accepts improving stable worsening UP DOWN aliases.
+SUPABASE,public.fleet_risk_snapshots,critical_assets,ARRAY,List of pump ids or labels,N/A,N/A,N/A,intelligenceData.ts,Mapped to string[] for UI.
+SUPABASE,public.fleet_risk_snapshots,maintenance_window,text,Legacy fallback when maintenance_load null,N/A,N/A,N/A,intelligenceData.ts,
+SUPABASE,public.fleet_risk_snapshots,created_at,timestamp,Pick latest,N/A,N/A,order desc,intelligenceData.ts,
+SUPABASE,public.fleet_risk_snapshots,tenant_id,uuid,Scope,N/A,N/A,.or tenant filter,intelligenceData.ts,
+SUPABASE,public.fleet_risk_snapshots,fleet_id,uuid,Fleet scope,public.fleets,id,client pick match,intelligenceData.ts,
+SUPABASE,public.fleet_risk_snapshots,risk_trend_percent,numeric,KPI,N/A,N/A,N/A,intelligenceData.ts,Falls back to numeric risk_trend column if present.
+SUPABASE,public.fleet_risk_snapshots,predicted_failures_30d,integer,KPI,N/A,N/A,N/A,intelligenceData.ts,
+SUPABASE,public.fleet_risk_snapshots,assets_trending_worse,integer,KPI,N/A,N/A,N/A,intelligenceData.ts,
+SUPABASE,public.fleet_risk_snapshots,estimated_downtime_cost,numeric,KPI,N/A,N/A,N/A,intelligenceData.ts,
+SUPABASE,public.fleet_risk_snapshots,maintenance_load,jsonb,week1 week2 week3 week4 hours,N/A,N/A,N/A,src/modules/risk-radar/RiskRadar.tsx,Non-numeric values coerced to 0 in UI.
+SUPABASE,public.fleets,id,uuid PK,Fleet identity,N/A,N/A,N/A,"Dashboard;Insights;fleets.ts",
+SUPABASE,public.fleets,tenant_id,uuid,Scope,N/A,N/A,.or tenant filter,src/services/supabase/fleets.ts,
+SUPABASE,public.fleets,name,text,Selector label,N/A,N/A,N/A,Multiple,
+SUPABASE,public.fleets,location,text,Optional display,N/A,N/A,N/A,FleetDashboard if selected,
+SUPABASE,public.fleets,created_at,timestamp,Metadata,N/A,N/A,N/A,fleets.ts,
+SUPABASE,public.hubs,id,uuid PK,Hub device,N/A,N/A,N/A,"FleetDashboard;Settings;HardwareStatus;PumpDetails",
+SUPABASE,public.hubs,tenant_id,uuid,Scope,N/A,N/A,.or tenant filter,Multiple,
+SUPABASE,public.hubs,fleet_id,uuid,Group,public.fleets,id,logical FK,Multiple,
+SUPABASE,public.hubs,name,text,Display,N/A,N/A,N/A,Multiple,
+SUPABASE,public.hubs,mac_address,text,Identifier,N/A,N/A,N/A,Settings,
+SUPABASE,public.hubs,status,text,Online label,N/A,N/A,N/A,Multiple,
+SUPABASE,public.hubs,created_at,timestamp,Metadata,N/A,N/A,N/A,Settings,
+SUPABASE,public.hubs,last_seen,timestamp,Online heuristic <5min,N/A,N/A,N/A,FleetDashboard,
+SUPABASE,public.maintenance_tasks,id,uuid PK,Task row,N/A,N/A,N/A,src/pages/Planner.tsx,
+SUPABASE,public.maintenance_tasks,task,text,Description,N/A,N/A,N/A,Planner.tsx,
+SUPABASE,public.maintenance_tasks,assigned_to,text,Assignee,N/A,N/A,N/A,Planner.tsx,
+SUPABASE,public.maintenance_tasks,status,text,Task status,N/A,N/A,N/A,Planner.tsx,
+SUPABASE,public.maintenance_tasks,scheduled_date,timestamp,Due,N/A,N/A,N/A,Planner.tsx,
+SUPABASE,public.maintenance_tasks,created_at,timestamp,Created,N/A,N/A,N/A,Planner.tsx,
+SUPABASE,public.maintenance_tasks,pump_id,uuid,Asset,public.pumps,id,eq pumps.id,Planner.tsx,Early migration used text pump_id; align types with pumps.id.
+SUPABASE,public.maintenance_tasks,tenant_id,uuid,Scope,N/A,N/A,insert when TENANT_ID,Planner.tsx,
+SUPABASE,public.modules,id,uuid PK,Module device,N/A,N/A,N/A,"PumpDetails;FleetDashboard;Settings",
+SUPABASE,public.modules,tenant_id,uuid,Scope,N/A,N/A,.or tenant filter,Multiple,
+SUPABASE,public.modules,pump_id,uuid,Attached pump,public.pumps,id,eq pumps.id,Multiple,
+SUPABASE,public.modules,hub_id,uuid,Parent hub,public.hubs,id,logical FK,Multiple,
+SUPABASE,public.modules,name,text,Display,N/A,N/A,N/A,Multiple,
+SUPABASE,public.modules,battery_level,numeric,Percent or 0-1,N/A,N/A,N/A,Multiple,UI formats as number.
+SUPABASE,public.modules,last_seen,timestamp,Stale detection,N/A,N/A,N/A,Multiple,
+SUPABASE,public.modules,created_at,timestamp,Metadata,N/A,N/A,N/A,Settings,
+SUPABASE,public.modules,status,text,Operational state,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_features,id,uuid PK,Feature row,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_features,rms,numeric,Vibration metric,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_features,temp,numeric,Temperature C,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_features,rms_trend,numeric,Trend delta,N/A,N/A,N/A,PumpDetails Analytics,
+SUPABASE,public.pump_features,temp_trend,numeric,Trend delta,N/A,N/A,N/A,PumpDetails Analytics,
+SUPABASE,public.pump_features,anomaly_score,numeric,0-100 style,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_features,created_at,timestamp,Latest row pick,N/A,N/A,order desc limit 1,Multiple,
+SUPABASE,public.pump_features,peak_freq,numeric,FFT peak Hz,N/A,N/A,N/A,PumpDetails Analytics,
+SUPABASE,public.pump_features,kurtosis,numeric,Statistical,N/A,N/A,N/A,PumpDetails,
+SUPABASE,public.pump_features,skewness,numeric,Statistical,N/A,N/A,N/A,PumpDetails,
+SUPABASE,public.pump_features,crest_factor,numeric,Statistical,N/A,N/A,N/A,PumpDetails,
+SUPABASE,public.pump_features,tenant_id,uuid,Scope,N/A,N/A,.or tenant filter,Multiple,
+SUPABASE,public.pump_features,pump_id,uuid,Asset,public.pumps,id,eq pumps.id,Multiple,
+SUPABASE,public.pump_insights,id,uuid PK,Insight row,N/A,N/A,N/A,insightsPageData AIInsightsPanel Copilot,
+SUPABASE,public.pump_insights,health_score,numeric,0-100 style,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_insights,failure_type,text,Failure category,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_insights,severity,text,HIGH MEDIUM LOW CRITICAL,N/A,N/A,N/A,Multiple,Used for timeline synthesis if degradation_stage null.
+SUPABASE,public.pump_insights,recommendation,text,Summary body,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_insights,tat_hours,numeric,Turnaround hours,N/A,N/A,N/A,Multiple,
+SUPABASE,public.pump_insights,generated_at,timestamp,Latest row ordering,N/A,N/A,order desc,Multiple,
+SUPABASE,public.pump_insights,tenant_id,uuid,Scope,N/A,N/A,.or tenant filter,Multiple,
+SUPABASE,public.pump_insights,pump_id,uuid,Asset,public.pumps,id,eq pumps.id,Multiple,
+SUPABASE,public.pump_insights,degradation_stage,integer,1-4,N/A,N/A,N/A,Insights RiskTimeline synthesis,
+SUPABASE,public.pump_insights,maintenance_urgency,text,normal soon urgent immediate,N/A,N/A,N/A,Insights,
+SUPABASE,public.pump_insights,overall_risk_score,numeric,Risk summary number,N/A,N/A,N/A,Insights,
+SUPABASE,public.pump_insights,cost_if_no_action,numeric,USD,N/A,N/A,N/A,Insights,
+SUPABASE,public.pump_insights,cost_with_mitigation,numeric,USD,N/A,N/A,N/A,Insights,
+SUPABASE,public.pump_insights,cost_savings,numeric,USD,N/A,N/A,N/A,Insights,
+SUPABASE,public.pump_insights,forecast_days_to_failure,integer,Horizon,N/A,N/A,N/A,Insights + timeline synthesis,
+SUPABASE,public.pump_insights,reasoning_payload,jsonb,AIReasoning shape,N/A,N/A,N/A,insightsPageData,
+SUPABASE,public.pump_insights,mitigation_checklist,jsonb,Checklist array,N/A,N/A,N/A,insightsPageData Planner,
+SUPABASE,public.pump_insights,failure_predictions,jsonb,Predictions array,N/A,N/A,N/A,insightsPageData,
+SUPABASE_NOT_IN_USER_LIST,public.pumps,(full table),multiple,Core asset directory — verify exists in your DB,public.fleets,fleet_id optional,Referenced by almost all feature tables,Entire app,"User extract omitted pumps; critical for pump_id FK semantics."
+SUPABASE_NOT_IN_USER_LIST,public.pump_readings,(full table),multiple,Telemetry time series,public.pumps,pump_id,High volume reads,Telemetry pages,"User extract omitted; required for Dashboard Analytics LiveSensor Copilot."
+SUPABASE_NOT_IN_USER_LIST,public.tenants,(full table),multiple,Tenant metadata,public.app_users,logical,Settings Sidebar,Settings Sidebar,"User extract omitted; used when configuring workspace."

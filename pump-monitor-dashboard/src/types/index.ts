@@ -8,6 +8,20 @@ export interface Pump {
   installDate: string;
   lastMaintenance: string;
   status: PumpStatus;
+  /** When present, used for fleet scoping on Overview. */
+  fleetId?: string | null;
+  pumpCode?: string | null;
+  type?: string | null;
+  ratedPowerKw?: number | null;
+  ratedRpm?: number | null;
+  assetCategory?: string | null;
+  assetSubcategory?: string | null;
+  machineType?: string | null;
+  criticalityBand?: string | null;
+  costPerHour?: number | null;
+  plannedMaintenanceCost?: number | null;
+  unplannedFailureCost?: number | null;
+  expectedDowntimeHours?: number | null;
 }
 
 export interface PumpSummary {
@@ -47,12 +61,6 @@ export interface ChartDataPoint {
 
 export interface PumpDetails extends Pump {
   summary: PumpSummary;
-  specifications: {
-    power: string;
-    flowRate: string;
-    headPressure: string;
-    efficiency: string;
-  };
 }
 
 export type FailureType =
@@ -168,6 +176,8 @@ export interface AssetRiskTimeline {
   };
   riskAcceleration: number;
   daysToFailure: number;
+  /** True when stages were derived from `pump_insights` (no `asset_risk_timelines` row). */
+  isSynthesized?: boolean;
 }
 
 export interface AnomalyEvent {

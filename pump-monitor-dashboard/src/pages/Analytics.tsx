@@ -1,26 +1,27 @@
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
-  Line,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
   ReferenceLine,
-  Area,
-  ComposedChart,
-  Scatter,
 } from "recharts";
 import { Header } from "../components/layout/Header";
 import {
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
-  CardDescription,
 } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
+import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
 import {
   Select,
   SelectContent,
@@ -28,480 +29,569 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
-import { mockApi } from "../services/mockApi";
+import { supabase } from "../lib/supabaseClient";
+import { applyTenantFilter } from "../lib/tenant";
+import { PUMP_LIST_COLUMNS } from "../lib/supabaseColumns";
+import type { Pump } from "../types";
+import type { FftAxis, RawWaveform, SignalWindowMeta } from "../types/telemetry";
 import {
-  generateForecastData,
-  getAnomalyEvents,
-} from "../services/ai/fleetIntelligence";
-import type { Pump, ChartDataPoint, ForecastDataPoint, AnomalyEvent } from "../types";
+  downloadAndParseRaw,
+  listSignalWindows,
+  pickDefaultWindow,
+} from "../services/supabase/rawWaveforms";
 import {
-  Activity,
-  Thermometer,
-  TrendingUp,
-  AlertTriangle,
-  Eye,
-  EyeOff,
-  Layers,
-  Zap,
-} from "lucide-react";
-import { cn } from "../lib/utils";
+  computeMultiAxisSpectrum,
+  shaftHarmonicsHz,
+  type WaveformReconstruction,
+} from "../utils/signalProcessing";
+import { fftEligibility } from "../lib/telemetryStatus";
+import { formatDubaiDateTime } from "../lib/datetime";
+import { downloadCsv } from "../lib/csvExport";
+import { fmtDecimal2 } from "../lib/formatDisplay";
+import { RawWaveformChart } from "../components/charts/RawWaveformChart";
+import { SignalQualityCard } from "../components/pump/SignalQualityCard";
 
-type MetricType = "vibration" | "temperature" | "both";
+type PumpRow = {
+  id: string;
+  name: string | null;
+  location: string | null;
+  model: string | null;
+  install_date: string | null;
+  last_maintenance: string | null;
+  status: string | null;
+  fleet_id?: string | null;
+};
+
+function mapPump(p: PumpRow): Pump {
+  return {
+    id: p.id,
+    name: p.name ?? p.id,
+    location: p.location ?? "Unknown location",
+    model: p.model ?? "Unknown model",
+    installDate: p.install_date ?? "",
+    lastMaintenance: p.last_maintenance ?? "",
+    status:
+      p.status?.toLowerCase() === "critical"
+        ? "Critical"
+        : p.status?.toLowerCase() === "warning"
+          ? "Warning"
+          : "Normal",
+  };
+}
 
 export function Analytics() {
-  const [pumps, setPumps] = useState<Pump[]>([]);
-  const [selectedPumpId, setSelectedPumpId] = useState<string>("");
-  const [vibrationData, setVibrationData] = useState<ChartDataPoint[]>([]);
-  const [temperatureData, setTemperatureData] = useState<ChartDataPoint[]>([]);
-  const [anomalies, setAnomalies] = useState<AnomalyEvent[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const pumpIdFromUrl = searchParams.get("pump_id");
 
-  const [showForecast, setShowForecast] = useState(true);
-  const [showAnomalies, setShowAnomalies] = useState(true);
-  const [showConfidenceBand, setShowConfidenceBand] = useState(true);
-  const [metricType, setMetricType] = useState<MetricType>("vibration");
+  const [pumps, setPumps] = useState<Pump[]>([]);
+  const [selectedPumpId, setSelectedPumpId] = useState("");
+  const [windows, setWindows] = useState<SignalWindowMeta[]>([]);
+  const [selectedWindowId, setSelectedWindowId] = useState("");
+  const [waveform, setWaveform] = useState<RawWaveform | null>(null);
+  const [recon, setRecon] = useState<WaveformReconstruction | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [rawLoading, setRawLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [axis, setAxis] = useState<FftAxis>("combined");
+  const [rpmInput, setRpmInput] = useState("3000");
+  const [rpmEnabled, setRpmEnabled] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [lockedWindowId, setLockedWindowId] = useState<string | null>(null);
 
   useEffect(() => {
-    const loadPumps = async () => {
-      const pumpList = await mockApi.getPumps();
-      setPumps(pumpList);
-      if (pumpList.length > 0) {
-        setSelectedPumpId(pumpList[0].id);
+    let cancelled = false;
+    void (async () => {
+      if (!supabase) {
+        setError("Supabase is not configured.");
+        setLoading(false);
+        return;
       }
+      const { data, error: err } = await applyTenantFilter(
+        supabase.from("pumps").select(PUMP_LIST_COLUMNS).order("id")
+      );
+      if (cancelled) return;
+      if (err) {
+        setError(err.message);
+        setLoading(false);
+        return;
+      }
+      const list = ((data ?? []) as unknown as PumpRow[]).map(mapPump);
+      setPumps(list);
+      const initial =
+        (pumpIdFromUrl && list.some((p) => p.id === pumpIdFromUrl) && pumpIdFromUrl) ||
+        list[0]?.id ||
+        "";
+      setSelectedPumpId(initial);
+      setLoading(false);
+    })();
+    return () => {
+      cancelled = true;
     };
-    loadPumps();
-  }, []);
+  }, [pumpIdFromUrl]);
+
+  const onPumpChange = (id: string) => {
+    setSelectedPumpId(id);
+    setLockedWindowId(null);
+    setSearchParams({ pump_id: id });
+  };
 
   useEffect(() => {
     if (!selectedPumpId) return;
-
-    const loadData = async () => {
-      setLoading(true);
-      const [vibration, temperature, anomalyEvents] = await Promise.all([
-        mockApi.getVibrationHistory(selectedPumpId),
-        mockApi.getTemperatureHistory(selectedPumpId),
-        getAnomalyEvents(selectedPumpId),
-      ]);
-
-      setVibrationData(vibration);
-      setTemperatureData(temperature);
-      setAnomalies(anomalyEvents);
-      setLoading(false);
+    let cancelled = false;
+    setWaveform(null);
+    setRecon(null);
+    void listSignalWindows({ pumpId: selectedPumpId }).then(({ data, error: listErr }) => {
+      if (cancelled) return;
+      if (listErr) setError(listErr);
+      setWindows(data);
+      setSelectedWindowId((current) => {
+        if (lockedWindowId && data.some((w) => w.id === lockedWindowId)) return lockedWindowId;
+        if (current && data.some((w) => w.id === current)) return current;
+        const def = pickDefaultWindow(data);
+        return def?.id ?? data[0]?.id ?? "";
+      });
+    });
+    return () => {
+      cancelled = true;
     };
-
-    loadData();
   }, [selectedPumpId]);
 
-  const vibrationForecast = useMemo(
-    () => generateForecastData(vibrationData, 14),
-    [vibrationData]
+  const selectedWindow = useMemo(
+    () => windows.find((w) => w.id === selectedWindowId) ?? null,
+    [windows, selectedWindowId]
   );
 
-  const temperatureForecast = useMemo(
-    () => generateForecastData(temperatureData, 14),
-    [temperatureData]
-  );
-
-  const chartData = useMemo(() => {
-    const data = showForecast ? vibrationForecast : vibrationData.map(d => ({ ...d, isForecast: false }));
-    
-    return data.map((d) => {
-      const tempPoint = (showForecast ? temperatureForecast : temperatureData).find(
-        (t) => t.date === d.date
-      );
-      const anomaly = anomalies.find(
-        (a) => a.timestamp.split("T")[0] === d.date
-      );
-
-      return {
-        date: new Date(d.date).toLocaleDateString("en-US", {
-          month: "short",
-          day: "numeric",
-        }),
-        rawDate: d.date,
-        vibration: d.value,
-        vibrationLower: (d as ForecastDataPoint).confidenceLower,
-        vibrationUpper: (d as ForecastDataPoint).confidenceUpper,
-        temperature: tempPoint?.value,
-        temperatureLower: (tempPoint as ForecastDataPoint)?.confidenceLower,
-        temperatureUpper: (tempPoint as ForecastDataPoint)?.confidenceUpper,
-        isForecast: (d as ForecastDataPoint).isForecast,
-        anomaly: anomaly ? anomaly.value : null,
-        anomalyType: anomaly?.type,
-        anomalySeverity: anomaly?.severity,
-      };
+  useEffect(() => {
+    if (!selectedWindow) {
+      setWaveform(null);
+      setRecon(null);
+      return;
+    }
+    let cancelled = false;
+    setRawLoading(true);
+    void downloadAndParseRaw(selectedWindow).then(({ data, error: dlErr, reconstruction }) => {
+      if (cancelled) return;
+      setRawLoading(false);
+      if (dlErr) setError(dlErr);
+      setWaveform(data);
+      setRecon(reconstruction ?? null);
     });
-  }, [vibrationForecast, temperatureForecast, vibrationData, temperatureData, anomalies, showForecast]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWindow]);
 
-  const forecastStartIndex = chartData.findIndex((d) => d.isForecast);
+  const spectrum = useMemo(() => {
+    if (!recon?.ok) return null;
+    return computeMultiAxisSpectrum(recon.dynamicX, recon.dynamicY, recon.dynamicZ, recon.sampleRateHz);
+  }, [recon]);
+
+  const eligibility = useMemo(
+    () =>
+      fftEligibility({
+        quality: selectedWindow?.recordQuality ?? "UNKNOWN",
+        contiguousSampleCount: recon?.dynamicX.length ?? 0,
+        reconstructionOk: recon?.ok === true,
+      }),
+    [selectedWindow, recon]
+  );
+
+  const activeSpec = spectrum ? spectrum[axis === "combined" ? "combined" : axis] : null;
+  const peaks = spectrum ? spectrum.peaks[axis === "combined" ? "combined" : axis] : [];
+
+  const assumedRpm = Number(rpmInput);
+  const harmonics = useMemo(() => {
+    if (!rpmEnabled || !activeSpec || !Number.isFinite(assumedRpm) || assumedRpm <= 0) return [];
+    return shaftHarmonicsHz(assumedRpm, activeSpec.nyquistHz);
+  }, [rpmEnabled, assumedRpm, activeSpec]);
+
+  const selectedPump = pumps.find((p) => p.id === selectedPumpId);
+
+  const exportWaveform = useCallback(() => {
+    if (!waveform) return;
+    downloadCsv(
+      `waveform_seq_${waveform.sequence ?? "na"}.csv`,
+      ["sample_index", "time_ms", "x_g_dynamic", "y_g_dynamic", "z_g_dynamic"],
+      waveform.samples.map((s) => [s.sampleIndex, s.timeMs, s.x, s.y, s.z])
+    );
+  }, [waveform]);
+
+  const exportSpectrum = useCallback(() => {
+    if (!activeSpec) return;
+    downloadCsv(
+      `fft_seq_${waveform?.sequence ?? "na"}_${axis}.csv`,
+      ["hz", "amplitude_g", "representation"],
+      activeSpec.hz.map((h, i) => [
+        h,
+        activeSpec.amplitude[i] ?? 0,
+        axis === "combined"
+          ? "combined_rss_axis_spectra_not_fft_of_vector_magnitude"
+          : axis,
+      ])
+    );
+  }, [activeSpec, axis, waveform]);
+
+  const exportMeta = useCallback(() => {
+    downloadCsv(
+      `capture_meta_seq_${selectedWindow?.sequenceNo ?? "na"}.csv`,
+      ["field", "value"],
+      [
+        ["sequence_no", selectedWindow?.sequenceNo ?? ""],
+        ["timestamp_type", "cloud_receipt_captured_at"],
+        ["received_at_utc", selectedWindow?.capturedAt ?? ""],
+        ["sample_rate_hz", selectedWindow?.sampleRateHz ?? ""],
+        ["sample_count", recon?.dynamicX.length ?? selectedWindow?.sampleCount ?? ""],
+        ["record_quality", selectedWindow?.recordQuality ?? ""],
+        ["received_chunks", selectedWindow?.receivedChunks ?? ""],
+        ["expected_chunks", selectedWindow?.expectedChunks ?? ""],
+        ["combined_rms_g", recon?.combinedRms ?? ""],
+        ["vector_peak_g", recon?.vectorPeak ?? ""],
+        ["crest_factor", recon?.crestFactor ?? ""],
+        ["df_hz", recon ? recon.sampleRateHz / recon.nominalCount : ""],
+        ["nyquist_hz", recon ? recon.sampleRateHz / 2 : ""],
+      ]
+    );
+  }, [selectedWindow, recon]);
+
+  const displayWaveform = useMemo(() => {
+    if (!waveform || !recon || recon.dynamicX.length === 0) return waveform;
+    const xs = showOriginal ? recon.gX : recon.dynamicX;
+    const ys = showOriginal ? recon.gY : recon.dynamicY;
+    const zs = showOriginal ? recon.gZ : recon.dynamicZ;
+    return {
+      ...waveform,
+      samples: xs.map((x, i) => ({
+        sampleIndex: i,
+        timeMs: recon.timeMs[i] ?? i * (1000 / recon.sampleRateHz),
+        x,
+        y: ys[i] ?? null,
+        z: zs[i] ?? null,
+      })),
+    };
+  }, [waveform, recon, showOriginal]);
+
+  const dominant = peaks[0];
 
   return (
     <div className="min-h-screen">
       <Header
-        title="Advanced Analytics"
-        subtitle="AI-powered trend analysis and forecasting"
+        title="Deep Analysis"
+        subtitle="Why it is happening — diagnostic capture workspace"
       />
-
       <div className="p-6 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <Select value={selectedPumpId} onValueChange={setSelectedPumpId}>
+        {error ? (
+          <p className="text-xs text-destructive" role="alert">
+            {error}
+          </p>
+        ) : null}
+
+        <div className="flex flex-wrap gap-3">
+          {pumps.length > 1 ? (
+            <Select value={selectedPumpId || undefined} onValueChange={onPumpChange}>
               <SelectTrigger className="w-[280px]">
-                <SelectValue placeholder="Select a pump" />
+                <SelectValue placeholder="Select asset" />
               </SelectTrigger>
               <SelectContent>
-                {pumps.map((pump) => (
-                  <SelectItem key={pump.id} value={pump.id}>
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          pump.status === "Normal"
-                            ? "bg-success"
-                            : pump.status === "Warning"
-                            ? "bg-warning"
-                            : "bg-destructive"
-                        }`}
-                      />
-                      {pump.name}
-                    </div>
+                {pumps.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+          ) : (
+            <p className="text-sm font-medium self-center">{selectedPump?.name ?? "—"}</p>
+          )}
 
+          {windows.length === 0 && !loading ? (
+            <p className="text-sm text-muted-foreground self-center">No RAW captures.</p>
+          ) : (
             <Select
-              value={metricType}
-              onValueChange={(v) => setMetricType(v as MetricType)}
+              value={selectedWindowId || undefined}
+              onValueChange={(id) => {
+                setLockedWindowId(id);
+                setSelectedWindowId(id);
+              }}
             >
-              <SelectTrigger className="w-[160px]">
-                <SelectValue />
+              <SelectTrigger className="min-w-[280px]">
+                <SelectValue placeholder="Diagnostic capture" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="vibration">
-                  <div className="flex items-center gap-2">
-                    <Activity className="h-4 w-4" />
-                    Vibration
-                  </div>
-                </SelectItem>
-                <SelectItem value="temperature">
-                  <div className="flex items-center gap-2">
-                    <Thermometer className="h-4 w-4" />
-                    Temperature
-                  </div>
-                </SelectItem>
-                <SelectItem value="both">
-                  <div className="flex items-center gap-2">
-                    <Layers className="h-4 w-4" />
-                    Multi-Axis
-                  </div>
-                </SelectItem>
+                {windows.map((w) => (
+                  <SelectItem key={w.id} value={w.id}>
+                    seq {w.sequenceNo ?? "—"} · {w.recordQuality} · {w.receivedChunks ?? "—"}/
+                    {w.expectedChunks ?? "—"} · {formatDubaiDateTime(w.capturedAt)}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button
-              variant={showForecast ? "default" : "outline"}
-              size="sm"
-              onClick={() => setShowForecast(!showForecast)}
-              className="gap-2"
-            >
-              <TrendingUp className="h-4 w-4" />
-              Forecast
-            </Button>
-            <Button
-              variant={showAnomalies ? "default" : "outline"}
-              size="sm"
-              onClick={() => setShowAnomalies(!showAnomalies)}
-              className="gap-2"
-            >
-              <AlertTriangle className="h-4 w-4" />
-              Anomalies
-            </Button>
-            <Button
-              variant={showConfidenceBand ? "default" : "outline"}
-              size="sm"
-              onClick={() => setShowConfidenceBand(!showConfidenceBand)}
-              className="gap-2"
-            >
-              {showConfidenceBand ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-              Confidence
-            </Button>
-          </div>
+          )}
         </div>
 
-        <Card className="glass">
+        <div className="flex flex-wrap gap-3 text-sm">
+          <Badge variant="secondary">Seq {selectedWindow?.sequenceNo ?? "—"}</Badge>
+          <span className="text-muted-foreground">
+            Cloud receipt (Asia/Dubai): {formatDubaiDateTime(selectedWindow?.capturedAt)}
+          </span>
+          <span className="text-muted-foreground">
+            Fs {selectedWindow?.sampleRateHz ?? recon?.sampleRateHz ?? "—"} Hz · N{" "}
+            {recon?.dynamicX.length ?? selectedWindow?.sampleCount ?? "—"} ·{" "}
+            {selectedWindow?.burstMs ??
+              (recon ? Math.round((1000 * recon.nominalCount) / recon.sampleRateHz) : "—")}{" "}
+            ms
+          </span>
+          <span>
+            Chunks {selectedWindow?.receivedChunks ?? recon?.receivedChunks ?? "—"}/
+            {selectedWindow?.expectedChunks ?? recon?.expectedChunks ?? "—"}
+          </span>
+          <Badge variant={eligibility.eligible ? "success" : "warning"}>
+            {eligibility.eligible ? "Complete — FFT eligible" : "FFT withheld"}
+          </Badge>
+          <Button type="button" size="sm" variant="outline" onClick={() => setShowOriginal((v) => !v)}>
+            {showOriginal ? "Show mean-removed" : "Show original (with gravity)"}
+          </Button>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6 text-sm">
+          <Kpi label="Combined RMS" value={recon ? `${fmtDecimal2(recon.combinedRms)} g` : "—"} hint="from capture" />
+          <Kpi label="Vector peak" value={recon ? `${fmtDecimal2(recon.vectorPeak)} g` : "—"} />
+          <Kpi label="Crest factor" value={recon ? fmtDecimal2(recon.crestFactor) : "—"} />
+          <Kpi
+            label="Dominant freq"
+            value={dominant ? `${dominant.hz.toFixed(2)} Hz` : "—"}
+          />
+          <Kpi
+            label="Δf"
+            value={recon ? `${(recon.sampleRateHz / recon.nominalCount).toFixed(3)} Hz` : "—"}
+          />
+          <Kpi label="Nyquist" value={recon ? `${(recon.sampleRateHz / 2).toFixed(0)} Hz` : "—"} />
+        </div>
+
+        <div className="grid gap-4 xl:grid-cols-2">
+          <RawWaveformChart waveform={displayWaveform} loading={rawLoading} error={null} compact />
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Frequency spectrum (FFT)</CardTitle>
+              <CardDescription>
+                Hann-windowed exact-length DFT. Δf = Fs/N ≈ 1.667 Hz at 200 Hz / 120 samples. Nyquist
+                100 Hz. Experimental — sensor calibration pending. Do not treat peaks as confirmed
+                bearing faults.
+              </CardDescription>
+              <div className="flex flex-wrap gap-1 pt-2">
+                {(["x", "y", "z", "combined"] as FftAxis[]).map((ax) => (
+                  <Button
+                    key={ax}
+                    type="button"
+                    size="sm"
+                    variant={axis === ax ? "default" : "outline"}
+                    className="h-7 px-2 text-xs uppercase"
+                    onClick={() => setAxis(ax)}
+                  >
+                    {ax}
+                  </Button>
+                ))}
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="h-[280px]">
+                {!eligibility.eligible ? (
+                  <p className="text-sm text-muted-foreground py-16 text-center">{eligibility.reason}</p>
+                ) : activeSpec ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={activeSpec.hz.map((hz, i) => ({
+                        hz,
+                        amp: activeSpec.amplitude[i] ?? 0,
+                      }))}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                      <XAxis dataKey="hz" tick={{ fontSize: 10 }} tickFormatter={(v) => Number(v).toFixed(0)} />
+                      <YAxis tick={{ fontSize: 10 }} />
+                      <Tooltip
+                        formatter={(v) => [Number(v ?? 0).toFixed(5), "Amplitude"]}
+                        labelFormatter={(l) => `${Number(l).toFixed(2)} Hz`}
+                      />
+                      <Bar dataKey="amp" fill="hsl(var(--primary))" isAnimationActive={false} />
+                      {harmonics.map((h) => (
+                        <ReferenceLine
+                          key={h.order}
+                          x={h.hz}
+                          stroke="hsl(var(--warning))"
+                          strokeDasharray="4 4"
+                          label={{ value: `${h.order}×`, fontSize: 10, fill: "hsl(var(--warning))" }}
+                        />
+                      ))}
+                    </BarChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <p className="text-sm text-muted-foreground py-16 text-center">No spectrum.</p>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <SignalQualityCard
+          window={selectedWindow}
+          waveform={waveform}
+          eligibility={eligibility}
+        />
+
+        <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle className="flex items-center gap-2">
-                  <Zap className="h-5 w-5 text-primary" />
-                  Trend Analysis with AI Forecast
-                </CardTitle>
-                <CardDescription>
-                  Historical data with 14-day predictive extension
-                </CardDescription>
-              </div>
-              <div className="flex items-center gap-4 text-xs">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-0.5 bg-primary" />
-                  <span>Historical</span>
-                </div>
-                {showForecast && (
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-0.5 bg-primary/50 border-dashed border-t-2 border-primary" />
-                    <span>Forecast</span>
-                  </div>
-                )}
-                {showAnomalies && (
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded-full bg-destructive" />
-                    <span>Anomaly</span>
-                  </div>
-                )}
-              </div>
-            </div>
+            <CardTitle className="text-base">Dominant peaks</CardTitle>
+            <CardDescription>Non-DC local maxima on the selected spectrum. Not a fault diagnosis.</CardDescription>
           </CardHeader>
           <CardContent>
-            {loading ? (
-              <div className="h-[400px] flex items-center justify-center">
-                <div className="animate-spin h-8 w-8 border-2 border-primary border-t-transparent rounded-full" />
-              </div>
+            {peaks.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No peaks (or FFT withheld).</p>
             ) : (
-              <div className="h-[400px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={chartData} margin={{ top: 20, right: 30, left: 0, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="vibrationGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.3} />
-                        <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
-                      </linearGradient>
-                      <linearGradient id="temperatureGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#f97316" stopOpacity={0.3} />
-                        <stop offset="95%" stopColor="#f97316" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
-                    <XAxis
-                      dataKey="date"
-                      stroke="hsl(var(--muted-foreground))"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                    <YAxis
-                      yAxisId="left"
-                      stroke="hsl(var(--muted-foreground))"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      domain={[0, "auto"]}
-                      label={{
-                        value: metricType !== "temperature" ? "Vibration (mm/s)" : "",
-                        angle: -90,
-                        position: "insideLeft",
-                        style: { textAnchor: "middle", fill: "hsl(var(--muted-foreground))", fontSize: 10 },
-                      }}
-                    />
-                    {metricType === "both" && (
-                      <YAxis
-                        yAxisId="right"
-                        orientation="right"
-                        stroke="hsl(var(--muted-foreground))"
-                        fontSize={11}
-                        tickLine={false}
-                        axisLine={false}
-                        domain={[0, "auto"]}
-                        label={{
-                          value: "Temperature (°C)",
-                          angle: 90,
-                          position: "insideRight",
-                          style: { textAnchor: "middle", fill: "hsl(var(--muted-foreground))", fontSize: 10 },
-                        }}
-                      />
-                    )}
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "hsl(var(--popover))",
-                        border: "1px solid hsl(var(--border))",
-                        borderRadius: "8px",
-                        color: "hsl(var(--popover-foreground))",
-                      }}
-                      formatter={(value, name) => {
-                        const v = value as number;
-                        if (name === "vibration") return [`${v?.toFixed(2)} mm/s`, "Vibration"];
-                        if (name === "temperature") return [`${v?.toFixed(1)}°C`, "Temperature"];
-                        return [v, name];
-                      }}
-                    />
-
-                    {showForecast && forecastStartIndex > 0 && (
-                      <ReferenceLine
-                        x={chartData[forecastStartIndex]?.date}
-                        stroke="hsl(var(--primary))"
-                        strokeDasharray="5 5"
-                        label={{
-                          value: "Forecast →",
-                          position: "top",
-                          fill: "hsl(var(--primary))",
-                          fontSize: 10,
-                        }}
-                      />
-                    )}
-
-                    {(metricType === "vibration" || metricType === "both") && (
-                      <>
-                        <ReferenceLine
-                          y={4}
-                          yAxisId="left"
-                          stroke="hsl(var(--warning))"
-                          strokeDasharray="5 5"
-                        />
-                        <ReferenceLine
-                          y={6}
-                          yAxisId="left"
-                          stroke="hsl(var(--destructive))"
-                          strokeDasharray="5 5"
-                        />
-
-                        {showConfidenceBand && showForecast && (
-                          <Area
-                            yAxisId="left"
-                            type="monotone"
-                            dataKey="vibrationUpper"
-                            stroke="none"
-                            fill="hsl(var(--primary))"
-                            fillOpacity={0.1}
-                          />
-                        )}
-
-                        <Line
-                          yAxisId="left"
-                          type="monotone"
-                          dataKey="vibration"
-                          stroke="hsl(var(--primary))"
-                          strokeWidth={2}
-                          dot={false}
-                          activeDot={{ r: 4, fill: "hsl(var(--primary))" }}
-                        />
-                      </>
-                    )}
-
-                    {(metricType === "temperature" || metricType === "both") && (
-                      <>
-                        {metricType === "temperature" && (
-                          <>
-                            <ReferenceLine
-                              y={75}
-                              yAxisId="left"
-                              stroke="hsl(var(--warning))"
-                              strokeDasharray="5 5"
-                            />
-                            <ReferenceLine
-                              y={85}
-                              yAxisId="left"
-                              stroke="hsl(var(--destructive))"
-                              strokeDasharray="5 5"
-                            />
-                          </>
-                        )}
-
-                        <Line
-                          yAxisId={metricType === "both" ? "right" : "left"}
-                          type="monotone"
-                          dataKey="temperature"
-                          stroke="#f97316"
-                          strokeWidth={2}
-                          dot={false}
-                          activeDot={{ r: 4, fill: "#f97316" }}
-                        />
-                      </>
-                    )}
-
-                    {showAnomalies && (
-                      <Scatter
-                        yAxisId="left"
-                        dataKey="anomaly"
-                        fill="hsl(var(--destructive))"
-                        shape={(props) => {
-                          const { cx, cy } = props as { cx?: number; cy?: number };
-                          if (!cy || !cx) return <></>;
-                          return (
-                            <circle
-                              cx={cx}
-                              cy={cy}
-                              r={6}
-                              fill="hsl(var(--destructive))"
-                              stroke="hsl(var(--background))"
-                              strokeWidth={2}
-                            />
-                          );
-                        }}
-                      />
-                    )}
-                  </ComposedChart>
-                </ResponsiveContainer>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-muted-foreground">
+                      <th className="py-1">Hz</th>
+                      <th className="py-1">Amplitude (g)</th>
+                      <th className="py-1">Spectrum</th>
+                      <th className="py-1">Equiv. RPM (not measured)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {peaks.map((p) => (
+                      <tr key={p.bin} className="border-t">
+                        <td className="py-1 font-mono">{p.hz.toFixed(2)}</td>
+                        <td className="py-1 font-mono">{p.amplitude.toFixed(5)}</td>
+                        <td className="py-1">{axis}</td>
+                        <td className="py-1 font-mono">{(p.hz * 60).toFixed(0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </CardContent>
         </Card>
 
-        {showAnomalies && anomalies.length > 0 && (
-          <Card className="glass">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Engineering RPM overlay</CardTitle>
+            <CardDescription>
+              Optional, unverified. Default 3000 RPM is an engineering assumption, not a measured
+              motor speed.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-end gap-3">
+            <div>
+              <Label htmlFor="rpm">Assumed RPM</Label>
+              <Input
+                id="rpm"
+                className="w-32"
+                value={rpmInput}
+                onChange={(e) => setRpmInput(e.target.value)}
+              />
+            </div>
+            <Button type="button" variant={rpmEnabled ? "default" : "outline"} onClick={() => setRpmEnabled((v) => !v)}>
+              {rpmEnabled ? "Hide harmonics" : "Show 1× / 2× / 3× (unverified)"}
+            </Button>
+            {rpmEnabled ? (
+              <p className="text-xs text-warning">
+                Assumed reference — not verified ({assumedRpm} RPM, 1× = {(assumedRpm / 60).toFixed(2)} Hz).
+                Harmonics at or beyond Nyquist are limited. This is not rated equipment speed.
+              </p>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        {recon ? (
+          <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <AlertTriangle className="h-4 w-4 text-warning" />
-                Detected Anomalies
-              </CardTitle>
+              <CardTitle className="text-base">Signal quality metrics</CardTitle>
             </CardHeader>
-            <CardContent>
-              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                {anomalies.map((anomaly) => (
-                  <div
-                    key={anomaly.id}
-                    className={cn(
-                      "rounded-xl border p-4 transition-all hover:shadow-md",
-                      anomaly.severity === "Critical" || anomaly.severity === "High"
-                        ? "bg-destructive/5 border-destructive/20"
-                        : "bg-warning/5 border-warning/20"
-                    )}
-                  >
-                    <div className="flex items-start justify-between mb-2">
-                      <Badge
-                        variant={
-                          anomaly.severity === "Critical" || anomaly.severity === "High"
-                            ? "destructive"
-                            : "warning"
-                        }
-                        className="text-[10px]"
-                      >
-                        {anomaly.severity}
-                      </Badge>
-                      <span className="text-[10px] text-muted-foreground">
-                        {new Date(anomaly.timestamp).toLocaleDateString()}
-                      </span>
-                    </div>
-                    <p className="text-sm font-medium mb-1 capitalize">
-                      {anomaly.type.replace("_", " ")}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {anomaly.description}
-                    </p>
-                    <div className="mt-2 flex items-center gap-4 text-xs">
-                      <span>
-                        Actual: <span className="font-medium">{anomaly.value}</span>
-                      </span>
-                      <span>
-                        Expected: <span className="font-medium">{anomaly.expectedValue}</span>
-                      </span>
-                    </div>
-                  </div>
-                ))}
+            <CardContent className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+              <div>
+                <p className="text-[11px] text-muted-foreground">Combined RMS</p>
+                <p className="font-medium">{fmtDecimal2(recon.combinedRms)} g</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted-foreground">Vector peak</p>
+                <p className="font-medium">{fmtDecimal2(recon.vectorPeak)} g</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted-foreground">Crest factor</p>
+                <p className="font-medium">{fmtDecimal2(recon.crestFactor)}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted-foreground">Static |g|</p>
+                <p className="font-medium">{fmtDecimal2(recon.staticGravityMagnitude)} g</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted-foreground">Δf</p>
+                <p className="font-medium">
+                  {recon.nominalCount ? (recon.sampleRateHz / recon.nominalCount).toFixed(3) : "—"} Hz
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted-foreground">Nyquist</p>
+                <p className="font-medium">{(recon.sampleRateHz / 2).toFixed(0)} Hz</p>
               </div>
             </CardContent>
           </Card>
-        )}
+        ) : null}
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Engineering interpretation</CardTitle>
+            <CardDescription>
+              Evidence-based notes for the selected capture. Combined spectrum is RSS of axis
+              amplitudes, not the FFT of instantaneous vector magnitude.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            {dominant ? (
+              <p>
+                Dominant combined/selected component near {dominant.hz.toFixed(2)} Hz (amplitude{" "}
+                {dominant.amplitude.toFixed(5)} g). A ~43.3 Hz component, if present, is not
+                established as rotational, hydraulic, or fault-related.
+              </p>
+            ) : (
+              <p>No dominant non-DC peak for this capture (or FFT withheld).</p>
+            )}
+            <p>
+              Do not diagnose imbalance, misalignment, cavitation, looseness or bearing damage from a
+              single spectrum.
+            </p>
+            <ul className="list-disc pl-5 text-xs text-muted-foreground space-y-1">
+              <li>Short ~600 ms capture; Δf ≈ Fs/N (~1.67 Hz at 200 Hz / 120 samples).</li>
+              <li>Nyquist 100 Hz is not guaranteed diagnostic bandwidth.</li>
+              <li>Actual shaft speed and operating conditions are unknown.</li>
+              <li>Sensor calibration is not fully established.</li>
+              <li>Insufficient bandwidth for comprehensive high-frequency bearing analysis.</li>
+            </ul>
+          </CardContent>
+        </Card>
+
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" size="sm" disabled={!waveform} onClick={exportWaveform}>
+            Export XYZ CSV
+          </Button>
+          <Button type="button" variant="outline" size="sm" disabled={!activeSpec} onClick={exportSpectrum}>
+            Export FFT CSV
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={exportMeta}>
+            Export capture metadata
+          </Button>
+        </div>
       </div>
+    </div>
+  );
+}
+
+function Kpi({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div className="rounded-lg border px-3 py-2">
+      <p className="text-[11px] text-muted-foreground">{label}</p>
+      <p className="font-medium">{value}</p>
+      {hint ? <p className="text-[10px] text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }

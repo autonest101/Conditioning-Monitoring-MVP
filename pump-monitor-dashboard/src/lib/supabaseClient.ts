@@ -21,12 +21,25 @@ function normalizeSupabaseUrl(url: string): string {
   }
 }
 
-const supabaseUrl = normalizeSupabaseUrl(rawSupabaseUrl ?? DEFAULT_SUPABASE_URL);
+export const supabaseProjectUrl = normalizeSupabaseUrl(
+  rawSupabaseUrl ?? DEFAULT_SUPABASE_URL
+);
+
+/** Public anon key for Edge Function calls (Authorization header). Undefined if not configured. */
+export const supabaseAnonKeyPublic = supabaseAnonKey;
+
+export function edgeFunctionUrl(name: string): string {
+  return `${supabaseProjectUrl}/functions/v1/${name}`;
+}
+
+const supabaseUrl = supabaseProjectUrl;
 
 if (supabaseAnonKey) {
   client = createClient(supabaseUrl, supabaseAnonKey, {
     auth: {
-      persistSession: false,
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
     },
   });
 } else {

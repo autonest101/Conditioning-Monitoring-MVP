@@ -12,11 +12,13 @@ import {
 import { cn } from "../../lib/utils";
 import { Badge } from "../../components/ui/badge";
 import type { AssetRiskTimeline, RiskTimelineStage } from "../../types";
-import { getAssetRiskTimeline } from "../../services/ai/fleetIntelligence";
+import { fetchAssetRiskTimeline } from "../../services/supabase/intelligenceData";
 import { formatDate } from "../../lib/utils";
 
 interface RiskTimelineProps {
   assetId: string;
+  /** Used when building a timeline from `pump_insights` (no `asset_risk_timelines` row). */
+  assetLabel?: string | null;
   compact?: boolean;
 }
 
@@ -155,19 +157,21 @@ function TimelineStage({
   );
 }
 
-export function RiskTimeline({ assetId, compact = false }: RiskTimelineProps) {
+export function RiskTimeline({ assetId, assetLabel, compact = false }: RiskTimelineProps) {
   const [timeline, setTimeline] = useState<AssetRiskTimeline | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const loadTimeline = async () => {
       setLoading(true);
-      const data = await getAssetRiskTimeline(assetId);
+      const data = await fetchAssetRiskTimeline(assetId, {
+        displayName: assetLabel ?? undefined,
+      });
       setTimeline(data);
       setLoading(false);
     };
-    loadTimeline();
-  }, [assetId]);
+    void loadTimeline();
+  }, [assetId, assetLabel]);
 
   if (loading) {
     return (
@@ -182,7 +186,16 @@ export function RiskTimeline({ assetId, compact = false }: RiskTimelineProps) {
     );
   }
 
-  if (!timeline) return null;
+  if (!timeline || !timeline.stages?.length) {
+    return (
+      <div className="glass rounded-2xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+        <p className="font-medium text-foreground mb-1">Timeline not available yet</p>
+        <p>
+          Risk progression will display here once timeline data is recorded for this asset.
+        </p>
+      </div>
+    );
+  }
 
   const accelerationColor =
     timeline.riskAcceleration > 15
@@ -192,8 +205,13 @@ export function RiskTimeline({ assetId, compact = false }: RiskTimelineProps) {
       : "text-success";
 
   if (compact) {
-    const currentStageIndex = timeline.stages.findIndex((s) => s.isCurrentStage);
-    const progress = ((currentStageIndex + 1) / timeline.stages.length) * 100;
+    let currentStageIndex = timeline.stages.findIndex((s) => s.isCurrentStage);
+    if (currentStageIndex < 0) {
+      currentStageIndex = timeline.stages.findIndex((s) => s.stage === timeline.currentStage);
+    }
+    if (currentStageIndex < 0) currentStageIndex = 0;
+    const nStages = Math.max(1, timeline.stages.length);
+    const progress = ((currentStageIndex + 1) / nStages) * 100;
 
     return (
       <div className="space-y-3">
@@ -233,6 +251,12 @@ export function RiskTimeline({ assetId, compact = false }: RiskTimelineProps) {
         <div>
           <h3 className="text-lg font-semibold">{timeline.assetName}</h3>
           <p className="text-sm text-muted-foreground">Risk Timeline Progression</p>
+          {timeline.isSynthesized && (
+            <p className="text-[10px] text-muted-foreground mt-1 max-w-md">
+              Derived from the latest AI insight (degradation stage). Optional: add an
+              asset_risk_timelines row in Supabase to store a custom stages payload.
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-4">
           <div className="text-right">

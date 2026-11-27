@@ -1,593 +1,430 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Header } from "../components/layout/Header";
-import { SummaryCard } from "../components/dashboard/SummaryCard";
-import { StatusBadge } from "../components/dashboard/StatusBadge";
-import { PumpSelector } from "../components/dashboard/PumpSelector";
 import { RecentAlerts } from "../components/dashboard/RecentAlerts";
-import { VibrationChart } from "../components/charts/VibrationChart";
-import { TemperatureChart } from "../components/charts/TemperatureChart";
-import { AIInsightsPanel } from "../components/ai/AIInsightsPanel";
-import { RiskRadar } from "../modules/risk-radar/RiskRadar";
-import { PumpForm } from "../components/dashboard/PumpForm";
-import { LiveSensorPanel } from "../components/dashboard/LiveSensorPanel";
+import { FleetSelector } from "../components/dashboard/FleetSelector";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
-import { Skeleton } from "../components/ui/skeleton";
+import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
-import { mockApi } from "../services/mockApi";
 import { supabase } from "../lib/supabaseClient";
-import type {
-  Pump,
-  PumpSummary,
-  Alert,
-  ChartDataPoint,
-  AIAnalysisInput,
-} from "../types";
-import { Heart, Activity, Thermometer, Gauge } from "lucide-react";
+import { applyTenantFilter } from "../lib/tenant";
+import { ALERT_LIST_COLUMNS, PUMP_LIST_COLUMNS } from "../lib/supabaseColumns";
+import { fetchFleetsForTenant, type FleetOption } from "../services/supabase/fleets";
+import { getLatestTelemetryForPumps } from "../services/supabase/moduleTelemetry";
+import type { ModuleTelemetry } from "../types/telemetry";
+import {
+  freshnessBadgeVariant,
+  freshnessFromReceivedAt,
+  freshnessLabel,
+  formatRelativeAge,
+} from "../lib/telemetryStatus";
+import { fmtDecimal2, fmtWhole } from "../lib/formatDisplay";
+import type { Pump, Alert } from "../types";
+import { useAuth } from "../context/AuthContext";
+import { engineeringObservations } from "../lib/engineeringObservations";
+import { isValidVibrationSummary } from "../utils/signalProcessing";
+import { LABELS, displayAssetCategory } from "../lib/domainLabels";
+import {
+  mechanicalConditionForPilot,
+  mechanicalConditionLabel,
+} from "../lib/mechanicalCondition";
+import { formatDubaiDateTime } from "../lib/datetime";
 
-type PumpReading = {
+type PumpRow = {
   id: string;
-  pump_id: string;
-  ax: number | null;
-  ay: number | null;
-  az: number | null;
-  rms: number | null;
-  temperature: number | null;
+  name: string | null;
+  location: string | null;
+  model: string | null;
+  install_date: string | null;
+  last_maintenance: string | null;
+  status: string | null;
+  fleet_id?: string | null;
+  pump_code?: string | null;
+  asset_category?: string | null;
+  machine_type?: string | null;
+};
+
+type AlertRow = {
+  id: string;
+  pump_id: string | null;
+  severity: string | null;
+  type: string | null;
+  message: string | null;
+  status: string | null;
   created_at: string;
 };
 
-type PumpInsightRow = {
-  id: string;
-  pump_id: string;
-  health_score: number | null;
-  failure_type: string | null;
-  severity: string | null; // LOW | MEDIUM | HIGH (per backend) but keep flexible
-  recommendation: string | null;
-  tat_hours: number | null;
-  generated_at: string;
-};
+function mapPumpRow(p: PumpRow): Pump {
+  return {
+    id: p.id,
+    name: p.name ?? p.id,
+    location: p.location ?? "Not available",
+    model: p.model ?? "Not available",
+    installDate: p.install_date ?? "",
+    lastMaintenance: p.last_maintenance ?? "",
+    status: "Normal",
+    fleetId: p.fleet_id ?? null,
+    pumpCode: p.pump_code ?? null,
+    assetCategory: p.asset_category ?? p.machine_type ?? null,
+  };
+}
+
+function mapAlerts(rows: AlertRow[], pumps: Pump[]): Alert[] {
+  const pumpName = (pid: string) => pumps.find((p) => p.id === pid)?.name ?? "—";
+  return rows.map((a) => {
+    const pid = a.pump_id ?? "";
+    const rawType = String(a.type ?? "").toLowerCase();
+    const t =
+      rawType === "vibration" ||
+      rawType === "temperature" ||
+      rawType === "health" ||
+      rawType === "maintenance"
+        ? rawType
+        : "health";
+    const rawSev = String(a.severity ?? "").toLowerCase();
+    const sev =
+      rawSev === "critical" || rawSev === "high" || rawSev === "medium" || rawSev === "low"
+        ? rawSev
+        : "low";
+    return {
+      id: a.id,
+      pumpId: pid,
+      pumpName: pumpName(pid),
+      type: t as Alert["type"],
+      severity: sev as Alert["severity"],
+      message: a.message ?? "—",
+      timestamp: a.created_at,
+      acknowledged: (a.status ?? "").toUpperCase() === "RESOLVED",
+    };
+  });
+}
 
 export function Dashboard() {
+  const navigate = useNavigate();
+  const { tenantName } = useAuth();
   const [pumps, setPumps] = useState<Pump[]>([]);
-  const [selectedPumpId, setSelectedPumpId] = useState<string>("");
-  const [summary, setSummary] = useState<PumpSummary | null>(null);
-  const [vibrationData, setVibrationData] = useState<ChartDataPoint[]>([]);
-  const [temperatureData, setTemperatureData] = useState<ChartDataPoint[]>([]);
+  const [fleets, setFleets] = useState<FleetOption[]>([]);
+  const [selectedFleetId, setSelectedFleetId] = useState("");
   const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [pumpAlerts, setPumpAlerts] = useState<Alert[]>([]);
+  const [openAlertCount, setOpenAlertCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [latestInsight, setLatestInsight] = useState<PumpInsightRow | null>(
-    null
-  );
-  const [insightError, setInsightError] = useState<string | null>(null);
-  const [telemetryError, setTelemetryError] = useState<string | null>(null);
-  const [latestReading, setLatestReading] = useState<PumpReading | null>(null);
-
-  useEffect(() => {
-    const loadPumps = async () => {
-      const pumpList = await mockApi.getPumps();
-      setPumps(pumpList);
-      if (pumpList.length > 0) {
-        setSelectedPumpId(pumpList[0].id);
-      }
-    };
-    loadPumps();
-  }, []);
-
-  useEffect(() => {
-    if (!selectedPumpId) return;
-
-    const loadPumpData = async () => {
-      setLoading(true);
-      // Keep non-telemetry features on mock for now (alerts, pump list, etc.).
-      // Telemetry and charts will be Supabase-driven below.
-      const [recentAlerts, pumpSpecificAlerts] = await Promise.all([
-        mockApi.getRecentAlerts(6),
-        mockApi.getAlerts(selectedPumpId),
-      ]);
-
-      setAlerts(recentAlerts);
-      setPumpAlerts(pumpSpecificAlerts);
-      setLoading(false);
-    };
-
-    loadPumpData();
-  }, [selectedPumpId]);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [refreshAt, setRefreshAt] = useState<string | null>(null);
+  const [liveByPump, setLiveByPump] = useState<Map<string, ModuleTelemetry>>(new Map());
 
   useEffect(() => {
     let isMounted = true;
-
-    if (!supabase) {
-      setTelemetryError("Live telemetry unavailable");
-      setVibrationData([]);
-      setTemperatureData([]);
-      setLatestReading(null);
-      return () => {
-        isMounted = false;
-      };
-    }
-
-    const client = supabase;
-
-    const fetchInitialTelemetry = async () => {
-      setTelemetryError(null);
-
-      const [latestRes, vibRes, tempRes] = await Promise.all([
-        client
-          .from("pump_readings")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(1),
-        client
-          .from("pump_readings")
-          .select("rms,created_at")
-          .order("created_at", { ascending: false })
-          .limit(60),
-        client
-          .from("pump_readings")
-          .select("temperature,created_at")
-          .order("created_at", { ascending: false })
-          .limit(60),
-      ]);
-
-      if (!isMounted) return;
-
-      if (latestRes.error) {
-        setTelemetryError(latestRes.error.message);
-      } else {
-        setLatestReading((latestRes.data?.[0] as PumpReading | undefined) ?? null);
-      }
-
-      if (vibRes.error) {
-        setTelemetryError(vibRes.error.message);
-      } else {
-        const points = (vibRes.data ?? [])
-          .map((r) => ({
-            date: (r as { created_at: string }).created_at,
-            value: (r as { rms: number | null }).rms ?? 0,
-          }))
-          .reverse();
-        setVibrationData(points.slice(-60));
-      }
-
-      if (tempRes.error) {
-        setTelemetryError(tempRes.error.message);
-      } else {
-        const points = (tempRes.data ?? [])
-          .map((r) => ({
-            date: (r as { created_at: string }).created_at,
-            value: (r as { temperature: number | null }).temperature ?? 0,
-          }))
-          .reverse();
-        setTemperatureData(points.slice(-60));
-      }
-    };
-
-    fetchInitialTelemetry();
-
-    const channel = client
-      .channel("pump_readings_realtime")
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "pump_readings" },
-        (payload) => {
-          if (!isMounted) return;
-          const row = payload.new as PumpReading;
-          setLatestReading(row);
-
-          setVibrationData((prev) => {
-            const next = [...prev, { date: row.created_at, value: row.rms ?? 0 }];
-            return next.slice(-60);
-          });
-          setTemperatureData((prev) => {
-            const next = [
-              ...prev,
-              { date: row.created_at, value: row.temperature ?? 0 },
-            ];
-            return next.slice(-60);
-          });
+    const load = async () => {
+      if (!supabase) {
+        if (isMounted) {
+          setDataError("Supabase is not configured.");
+          setLoading(false);
         }
-      )
-      .subscribe((status) => {
-        if (!isMounted) return;
-        if (status === "CHANNEL_ERROR") {
-          setTelemetryError("Realtime subscription error.");
-        }
-      });
-
-    return () => {
-      isMounted = false;
-      client.removeChannel(channel);
-    };
-  }, []);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    if (!supabase) {
-      setInsightError(
-        "Supabase is not configured. Live insights will be disabled."
-      );
-      return () => {
-        isMounted = false;
-      };
-    }
-
-    const client = supabase;
-    const fetchLatestInsight = async () => {
-      if (!client) return;
-      const { data, error } = await client
-        .from("pump_insights")
-        .select("*")
-        .order("generated_at", { ascending: false })
-        .limit(1);
-
-      if (!isMounted) return;
-      if (error) {
-        setInsightError(error.message);
         return;
       }
-      if (data && data.length > 0) {
-        setLatestInsight(data[0] as PumpInsightRow);
+      let pumpsRes = await applyTenantFilter(
+        supabase.from("pumps").select(PUMP_LIST_COLUMNS).order("id", { ascending: true })
+      );
+      if (pumpsRes.error) {
+        pumpsRes = await applyTenantFilter(
+          supabase.from("pumps").select("*").order("id", { ascending: true })
+        );
       }
+      const [fleetList] = await Promise.all([fetchFleetsForTenant()]);
+      if (!isMounted) return;
+      if (pumpsRes.error) {
+        setDataError(pumpsRes.error.message);
+        setPumps([]);
+        setLoading(false);
+        return;
+      }
+      setPumps(((pumpsRes.data ?? []) as unknown as PumpRow[]).map(mapPumpRow));
+      setFleets(fleetList);
+      if (fleetList.length === 1) setSelectedFleetId(fleetList[0].id);
+      else if (fleetList.length > 0 && selectedFleetId === "") setSelectedFleetId(fleetList[0].id);
+      setDataError(null);
+      setLoading(false);
+      setRefreshAt(new Date().toISOString());
     };
-
-    fetchLatestInsight();
-
-    if (!client) {
-      return () => {
-        isMounted = false;
-      };
-    }
-
-    const channel = client
-      .channel("public:pump_insights")
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "pump_insights" },
-        (payload) => {
-          if (!isMounted) return;
-          setLatestInsight(payload.new as PumpInsightRow);
-        }
-      )
-      .subscribe((status) => {
-        if (!isMounted) return;
-        if (status === "CHANNEL_ERROR") {
-          setInsightError("Realtime subscription error.");
-        }
-      });
-
+    void load();
     return () => {
       isMounted = false;
-      client.removeChannel(channel);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const aiInput: AIAnalysisInput | null = useMemo(() => {
-    if (!selectedPumpId) return null;
-    if (!latestReading || !latestInsight) return null;
+  const fleetPumps = useMemo(() => {
+    if (fleets.length <= 1) return pumps;
+    if (!selectedFleetId) return pumps;
+    return pumps.filter((p) => (p.fleetId ?? null) === selectedFleetId);
+  }, [pumps, fleets.length, selectedFleetId]);
 
-    const rms = latestReading.rms ?? 0;
-
-    return {
-      pumpId: selectedPumpId,
-      rmsVibration: rms,
-      temperature: latestReading.temperature ?? 0,
-      vibrationHistory: vibrationData,
-      temperatureHistory: temperatureData,
-      alerts: pumpAlerts,
-      healthScore: latestInsight.health_score ?? 0,
-    };
-  }, [
-    selectedPumpId,
-    latestReading,
-    vibrationData,
-    temperatureData,
-    pumpAlerts,
-    latestInsight,
-  ]);
+  const singleAsset = fleetPumps.length === 1 ? fleetPumps[0] : null;
 
   useEffect(() => {
-    // Derive top summary from latest AI insight (single source of truth) + latest reading
-    if (!selectedPumpId) return;
-    if (!latestReading || !latestInsight) return;
-
-    const rms = latestReading.rms ?? 0;
-    const temp = latestReading.temperature ?? 0;
-
-    const sev = (latestInsight.severity ?? "").toString().toUpperCase();
-    let computedStatus: PumpSummary["status"] = "Normal";
-    if (sev === "HIGH" || sev === "CRITICAL") {
-      computedStatus = "Critical";
-    } else if (sev === "MEDIUM" || sev === "WARNING" || sev === "WARN") {
-      computedStatus = "Warning";
+    const ids = fleetPumps.map((p) => p.id);
+    if (ids.length === 0) {
+      setLiveByPump(new Map());
+      return;
     }
-
-    setSummary({
-      pumpId: latestInsight.pump_id ?? latestReading.pump_id ?? selectedPumpId,
-      healthScore: latestInsight.health_score ?? 0,
-      rmsVibration: rms,
-      temperature: temp,
-      status: computedStatus,
-      lastUpdated:
-        latestInsight.generated_at ?? latestReading.created_at,
+    let cancelled = false;
+    void getLatestTelemetryForPumps(ids).then(({ data }) => {
+      if (!cancelled) setLiveByPump(data);
     });
-  }, [selectedPumpId, latestReading, latestInsight]);
+    return () => {
+      cancelled = true;
+    };
+  }, [fleetPumps]);
 
-  const getHealthVariant = (score: number) => {
-    if (score >= 80) return "success";
-    if (score >= 60) return "warning";
-    return "destructive";
-  };
+  useEffect(() => {
+    const loadAlerts = async () => {
+      if (!supabase) {
+        setAlerts([]);
+        return;
+      }
+      const pumpIds = fleetPumps.map((p) => p.id);
+      if (pumpIds.length === 0) {
+        setAlerts([]);
+        setOpenAlertCount(0);
+        return;
+      }
+      const { data, error } = await applyTenantFilter(
+        supabase
+          .from("alerts")
+          .select(ALERT_LIST_COLUMNS)
+          .in("pump_id", pumpIds)
+          .order("created_at", { ascending: false })
+          .limit(8)
+      );
+      if (error) {
+        setDataError(error.message);
+        setAlerts([]);
+        return;
+      }
+      const mapped = mapAlerts((data ?? []) as AlertRow[], pumps);
+      setAlerts([...new Map(mapped.map((a) => [a.id, a])).values()].slice(0, 5));
+      setOpenAlertCount(mapped.filter((a) => !a.acknowledged).length);
+    };
+    void loadAlerts();
+  }, [fleetPumps, pumps]);
 
-  const getVibrationVariant = (value: number) => {
-    if (value < 4) return "success";
-    if (value < 6) return "warning";
-    return "destructive";
-  };
+  const live = singleAsset ? liveByPump.get(singleAsset.id) ?? null : null;
+  const freshness = freshnessFromReceivedAt(live?.capturedAt);
+  const recentCount = [...liveByPump.values()].filter(
+    (t) => freshnessFromReceivedAt(t.capturedAt) === "RECENTLY_REPORTING"
+  ).length;
+  const observations = singleAsset
+    ? engineeringObservations({
+        telemetry: live,
+        freshness,
+        history: [],
+        lastRaw: null,
+        validCount: 0,
+      })
+    : [];
 
-  const getTempVariant = (value: number) => {
-    if (value < 75) return "success";
-    if (value < 85) return "warning";
-    return "destructive";
-  };
-
-  const getInsightBadgeVariant = (severity: string) => {
-    const normalized = severity.toLowerCase();
-    if (normalized === "high" || normalized === "critical")
-      return { variant: "destructive" as const, color: "text-destructive" };
-    if (normalized === "medium" || normalized === "warning" || normalized === "warn")
-      return { variant: "warning" as const, color: "text-amber-400" };
-    return { variant: "success" as const, color: "text-emerald-400" };
-  };
+  const fleetName =
+    fleets.find((f) => f.id === selectedFleetId)?.name ??
+    (fleets.length === 1 ? fleets[0].name : null);
 
   return (
     <div className="min-h-screen">
       <Header
-        title="Reliability Operating System"
-        subtitle="AI-powered predictive maintenance intelligence"
+        title="Overview"
+        subtitle="What needs attention — authorized measurements only"
       />
 
-      <div className="p-6 space-y-6">
-        <RiskRadar />
-
-        {latestInsight && (
-          <Card className="glass gradient-border">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base flex items-center justify-between">
-                <span>AI Diagnosis</span>
-                <span className="text-xs text-muted-foreground">
-                  Pump {latestInsight.pump_id} •{" "}
-                  {new Date(latestInsight.generated_at).toLocaleString()}
-                </span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="pt-0">
-              <div className="flex flex-wrap items-center gap-4 mb-3">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground">
-                    Severity:
-                  </span>
-                  {(() => {
-                    const sev = (latestInsight.severity ?? "LOW").toUpperCase();
-                    const { variant, color } = getInsightBadgeVariant(
-                      latestInsight.severity ?? "LOW"
-                    );
-                    return (
-                      <Badge variant={variant} className="px-3 py-1 text-xs">
-                        <span className={color}>{sev}</span>
-                      </Badge>
-                    );
-                  })()}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  Health Score:{" "}
-                  <span className="font-semibold text-emerald-400">
-                    {latestInsight.health_score ?? 0}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid gap-3 md:grid-cols-2">
-                <div>
-                  <p className="text-xs text-muted-foreground mb-1">
-                    Recommendation
-                  </p>
-                  <p className="text-sm">
-                    {latestInsight.recommendation ??
-                      "No recommendation available."}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground mb-1">
-                    Maintenance TAT
-                  </p>
-                  <p className="text-sm font-medium">
-                    {latestInsight.tat_hours != null
-                      ? `${latestInsight.tat_hours} hours`
-                      : "—"}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {!latestInsight && (
-          <p className="text-xs text-muted-foreground">
-            Awaiting AI insight...
-          </p>
-        )}
-
-        {insightError && (
+      <div className="p-6 space-y-5">
+        {dataError && (
           <p className="text-xs text-destructive" role="alert">
-            {insightError}
+            {dataError}
           </p>
         )}
 
-        {telemetryError && (
-          <p className="text-xs text-destructive" role="alert">
-            {telemetryError}
-          </p>
-        )}
-
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <PumpSelector
-              pumps={pumps}
-              selectedPumpId={selectedPumpId}
-              onPumpChange={setSelectedPumpId}
-            />
-            {summary && <StatusBadge status={summary.status} size="lg" />}
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+              {LABELS.organization}
+            </p>
+            <h2 className="text-lg font-semibold break-words">
+              {tenantName?.trim() || "Authorized organization"}
+            </h2>
+            {fleetName ? (
+              <p className="text-sm text-muted-foreground">
+                {LABELS.assetGroup}: {fleetName}
+              </p>
+            ) : null}
           </div>
-          <p className="text-sm text-muted-foreground">
-            Last updated:{" "}
-            {summary
-              ? new Date(summary.lastUpdated).toLocaleTimeString()
-              : "--"}
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            {fleets.length > 1 ? (
+              <FleetSelector
+                fleets={fleets}
+                selectedFleetId={selectedFleetId || fleets[0].id}
+                onFleetChange={setSelectedFleetId}
+                disabled={loading}
+              />
+            ) : null}
+            <p className="text-[11px] text-muted-foreground">
+              Dashboard refresh (Asia/Dubai): {formatDubaiDateTime(refreshAt)}
+            </p>
+          </div>
         </div>
 
-        {loading ? (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-            {[...Array(4)].map((_, i) => (
-              <Card key={i} className="glass">
-                <CardContent className="p-6">
-                  <Skeleton className="h-4 w-24 mb-2" />
-                  <Skeleton className="h-8 w-16" />
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <SummaryCard
-              title="Health Score"
-              value={summary?.healthScore ?? 0}
-              subtitle="Overall pump health"
-              icon={Heart}
-              variant={getHealthVariant(summary?.healthScore ?? 0)}
-            />
-            <SummaryCard
-              title="RMS Vibration"
-              value={`${summary?.rmsVibration.toFixed(1) ?? 0} mm/s`}
-              subtitle="Current vibration level"
-              icon={Activity}
-              variant={getVibrationVariant(summary?.rmsVibration ?? 0)}
-            />
-            <SummaryCard
-              title="Temperature"
-              value={`${summary?.temperature ?? 0}°C`}
-              subtitle="Operating temperature"
-              icon={Thermometer}
-              variant={getTempVariant(summary?.temperature ?? 0)}
-            />
-            <Card className="glass gradient-border">
-              <CardContent className="p-6">
-                <div className="flex items-start justify-between">
-                  <div className="space-y-2">
-                    <p className="text-sm font-medium text-muted-foreground">
-                      Status
-                    </p>
-                    <div className="pt-1">
-                      <StatusBadge
-                        status={summary?.status ?? "Normal"}
-                        size="lg"
-                      />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Current operational state
-                    </p>
-                  </div>
-                  <div className="rounded-lg bg-primary/10 p-3">
-                    <Gauge className="h-5 w-5 text-primary" />
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
-        <LiveSensorPanel />
-
-        <PumpForm defaultPumpId={selectedPumpId} />
-
-        <AIInsightsPanel input={loading ? null : aiInput} />
-
-        <div className="grid gap-6 lg:grid-cols-2">
-          {loading ? (
-            <>
-              <Card className="glass">
-                <CardHeader>
-                  <Skeleton className="h-5 w-40" />
-                </CardHeader>
-                <CardContent>
-                  <Skeleton className="h-[300px]" />
-                </CardContent>
-              </Card>
-              <Card className="glass">
-                <CardHeader>
-                  <Skeleton className="h-5 w-40" />
-                </CardHeader>
-                <CardContent>
-                  <Skeleton className="h-[300px]" />
-                </CardContent>
-              </Card>
-            </>
-          ) : (
-            <>
-              <VibrationChart data={vibrationData} />
-              <TemperatureChart data={temperatureData} />
-            </>
-          )}
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Kpi title="Monitored assets" value={String(fleetPumps.length)} />
+          <Kpi title="Recent measurements" value={String(recentCount)} hint="≤10 min received" />
+          <Kpi title="Open recorded alerts" value={String(openAlertCount)} />
+          <Kpi
+            title="Baseline / not assessed"
+            value={String(fleetPumps.length)}
+            hint="Mechanical condition not validated"
+          />
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="lg:col-span-2">
-            <Card className="glass">
-              <CardHeader>
-                <CardTitle className="text-base font-medium">
-                  Fleet Overview
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-3">
-                  {pumps.map((pump) => (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Asset condition summary</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {loading ? (
+              <p className="text-sm text-muted-foreground">Loading assets…</p>
+            ) : fleetPumps.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No authorized assets in this group.</p>
+            ) : (
+              <div className="space-y-2">
+                {fleetPumps.map((pump) => {
+                  const row = liveByPump.get(pump.id);
+                  const f = freshnessFromReceivedAt(row?.capturedAt);
+                  const vibOk = isValidVibrationSummary(
+                    row?.vibrationRmsG,
+                    row?.peakG,
+                    row?.sensorStatus
+                  );
+                  const cond = mechanicalConditionForPilot(0);
+                  return (
                     <div
                       key={pump.id}
-                      className={`flex items-center justify-between rounded-xl border p-4 transition-all cursor-pointer hover:shadow-md ${
-                        pump.id === selectedPumpId
-                          ? "border-primary bg-primary/5 shadow-lg"
-                          : "hover:bg-accent/50"
-                      }`}
-                      onClick={() => setSelectedPumpId(pump.id)}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
                     >
-                      <div className="flex items-center gap-4">
-                        <div
-                          className={`h-3 w-3 rounded-full ${
-                            pump.status === "Normal"
-                              ? "bg-success"
-                              : pump.status === "Warning"
-                              ? "bg-warning animate-pulse"
-                              : "bg-destructive animate-pulse"
-                          }`}
-                        />
-                        <div>
-                          <p className="font-medium">{pump.name}</p>
-                          <p className="text-sm text-muted-foreground">
-                            {pump.location}
-                          </p>
-                        </div>
+                      <div className="min-w-0">
+                        <p className="font-medium truncate">{pump.name}</p>
+                        <p className="text-xs text-muted-foreground truncate">
+                          {displayAssetCategory(pump.assetCategory)} ·{" "}
+                          {fleets.find((fl) => fl.id === pump.fleetId)?.name ?? LABELS.assetGroup}
+                        </p>
                       </div>
-                      <StatusBadge status={pump.status} size="sm" />
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <span>{mechanicalConditionLabel(cond)}</span>
+                        <Badge variant={freshnessBadgeVariant(f)}>{freshnessLabel(f)}</Badge>
+                        <span>
+                          RMS{" "}
+                          {vibOk && row?.vibrationRmsG != null
+                            ? `${fmtDecimal2(row.vibrationRmsG)} g`
+                            : "Not available"}
+                        </span>
+                        <span>
+                          Peak{" "}
+                          {vibOk && row?.peakG != null
+                            ? `${fmtDecimal2(row.peakG)} g`
+                            : "Not available"}
+                        </span>
+                        <span>
+                          Battery{" "}
+                          {row?.batteryPct != null && row.batteryValid !== false
+                            ? `${fmtWhole(row.batteryPct)}%`
+                            : "Not available"}
+                        </span>
+                        <span>
+                          RF{" "}
+                          {row?.rfRssiDbm != null ? `${fmtWhole(row.rfRssiDbm)} dBm` : "Not available"}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {row?.capturedAt
+                            ? `${formatDubaiDateTime(row.capturedAt)} (${formatRelativeAge(row.capturedAt)})`
+                            : "No measurements"}
+                        </span>
+                        <Button size="sm" onClick={() => navigate(`/pumps?id=${pump.id}`)}>
+                          View Asset Details
+                        </Button>
+                      </div>
                     </div>
-                  ))}
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <div className="grid gap-5 lg:grid-cols-3">
+          <Card className="lg:col-span-2">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Operational attention</CardTitle>
+              <p className="text-[11px] text-muted-foreground">
+                Rule-based observations from authorized data — distinct from stored alerts. Not a
+                confirmed mechanical fault.
+              </p>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {singleAsset ? (
+                observations.map((o) => (
+                  <p key={o.id} className="text-sm rounded-md border px-3 py-2">
+                    {o.text}
+                  </p>
+                ))
+              ) : recentCount < fleetPumps.length ? (
+                <p className="text-sm rounded-md border px-3 py-2">
+                  One or more assets have no recent measurements. Historical last-valid values are
+                  retained.
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  No additional operational observations. Mechanical condition remains baseline
+                  learning.
+                </p>
+              )}
+              {singleAsset ? (
+                <div className="flex gap-2 pt-1">
+                  <Button size="sm" onClick={() => navigate(`/pumps?id=${singleAsset.id}`)}>
+                    Asset Details
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      navigate(`/analytics?pump_id=${encodeURIComponent(singleAsset.id)}`)
+                    }
+                  >
+                    Deep Analysis
+                  </Button>
                 </div>
-              </CardContent>
-            </Card>
+              ) : null}
+            </CardContent>
+          </Card>
+          <div className="space-y-2">
+            <RecentAlerts alerts={alerts} />
+            {alerts.length === 0 ? (
+              <p className="text-xs text-muted-foreground px-1">
+                No recorded alerts. Automated fault alerting is not commissioned for this pilot.
+              </p>
+            ) : null}
+            <Button variant="link" className="px-1 h-auto" onClick={() => navigate("/alerts")}>
+              Open Alerts & Events
+            </Button>
           </div>
-          <RecentAlerts alerts={alerts} />
         </div>
       </div>
     </div>
+  );
+}
+
+function Kpi({ title, value, hint }: { title: string; value: string; hint?: string }) {
+  return (
+    <Card>
+      <CardContent className="p-4">
+        <p className="text-xs text-muted-foreground">{title}</p>
+        <p className="text-2xl font-semibold mt-1">{value}</p>
+        {hint ? <p className="text-[10px] text-muted-foreground mt-1">{hint}</p> : null}
+      </CardContent>
+    </Card>
   );
 }

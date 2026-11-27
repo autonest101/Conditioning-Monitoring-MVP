@@ -26,6 +26,7 @@ export function TemperatureChart({
 }: TemperatureChartProps) {
   const formattedData = data.map((d) => ({
     ...d,
+    rawDate: d.date,
     date: new Date(d.date).toLocaleDateString("en-US", {
       month: "short",
       day: "numeric",
@@ -65,6 +66,7 @@ export function TemperatureChart({
                 domain={[0, "auto"]}
               />
               <Tooltip
+                cursor={{ stroke: "hsl(var(--primary))", strokeWidth: 1, strokeDasharray: "4 4" }}
                 contentStyle={{
                   backgroundColor: "hsl(var(--popover))",
                   border: "1px solid hsl(var(--border))",
@@ -72,7 +74,11 @@ export function TemperatureChart({
                   color: "hsl(var(--popover-foreground))",
                 }}
                 labelStyle={{ color: "hsl(var(--popover-foreground))" }}
-                formatter={(value) => [`${(value as number).toFixed(1)}°C`, "Temperature"]}
+                labelFormatter={(_, payload) => {
+                  const p = payload?.[0]?.payload as { rawDate?: string } | undefined;
+                  return p?.rawDate ? new Date(p.rawDate).toLocaleString() : "";
+                }}
+                formatter={(value) => [`${(value as number).toFixed(2)}°C`, "Temperature"]}
               />
               <ReferenceLine
                 y={warningThreshold}

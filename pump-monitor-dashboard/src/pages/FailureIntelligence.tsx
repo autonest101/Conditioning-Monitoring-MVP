@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Header } from "../components/layout/Header";
 import {
   Card,
@@ -7,9 +7,10 @@ import {
   CardTitle,
   CardDescription,
 } from "../components/ui/card";
+import { Skeleton } from "../components/ui/skeleton";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { getFailureTypeLibrary } from "../services/ai/fleetIntelligence";
+import { fetchFailureTypeLibrary } from "../services/supabase/intelligenceData";
 import type { FailureTypeLibrary, FailureStageInfo, DegradationStage } from "../types";
 import {
   Activity,
@@ -228,11 +229,77 @@ function FailureTypeCard({
 }
 
 export function FailureIntelligence() {
-  const failureLibrary = getFailureTypeLibrary();
-  const [selectedType, setSelectedType] = useState<FailureTypeLibrary>(failureLibrary[0]);
+  const [failureLibrary, setFailureLibrary] = useState<FailureTypeLibrary[]>([]);
+  const [selectedType, setSelectedType] = useState<FailureTypeLibrary | null>(null);
   const [selectedStage, setSelectedStage] = useState<DegradationStage>(1);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const Icon = failureIcons[selectedType.type] || Activity;
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const lib = await fetchFailureTypeLibrary();
+        if (!mounted) return;
+        setFailureLibrary(lib);
+        setSelectedType(lib[0] ?? null);
+      } catch (e) {
+        if (!mounted) return;
+        const msg = e instanceof Error ? e.message : "Failed to load failure library.";
+        setLoadError(msg);
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const Icon = selectedType ? failureIcons[selectedType.type] || Activity : Activity;
+
+  if (loading) {
+    return (
+      <div className="min-h-screen">
+        <Header title="Failure Intelligence" subtitle="Loading library…" />
+        <div className="p-6 space-y-4">
+          <Skeleton className="h-10 w-full max-w-md" />
+          <div className="grid gap-6 lg:grid-cols-4">
+            <Skeleton className="h-96" />
+            <Skeleton className="h-96 lg:col-span-3" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen">
+        <Header title="Failure Intelligence" subtitle="Library load error" />
+        <div className="p-6">
+          <Card>
+            <CardContent className="py-8 text-sm text-destructive">{loadError}</CardContent>
+          </Card>
+        </div>
+      </div>
+    );
+  }
+
+  if (!selectedType) {
+    return (
+      <div className="min-h-screen">
+        <Header title="Failure Intelligence" subtitle="No library data" />
+        <div className="p-6">
+          <Card>
+            <CardContent className="py-8 text-sm text-muted-foreground">
+              No rows available in <code className="text-xs">failure_mode_library</code>.
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen">

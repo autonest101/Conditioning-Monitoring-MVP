@@ -1,0 +1,66 @@
+record_kind,category,location_or_table,identifier,column_or_key,data_type_or_shape,links_to,link_rule,primary_consumers,notes
+CLIENT_ENV,Build / Vite,import.meta.env,VITE_SUPABASE_URL,string (HTTPS origin),Supabase project URL,public.*,HTTP API + PostgREST,src/lib/supabaseClient.ts,Normalized to origin (strips /functions path). Default fallback URL in client if unset.
+CLIENT_ENV,Build / Vite,import.meta.env,VITE_SUPABASE_ANON_KEY,string (JWT),Supabase anon role,RLS policies on all tables,src/lib/supabaseClient.ts,If missing; supabase client is null and app degrades.
+CLIENT_ENV,Build / Vite,import.meta.env,VITE_TENANT_ID,string UUID or empty,public.*.tenant_id,.or(tenant_id.eq.X tenant_id.is.null) when non-empty,src/lib/tenant.ts + all data fetches,Empty string = no tenant filter applied on queries.
+CLIENT_STORAGE,Browser localStorage,window.localStorage,theme,"""dark"" | ""light""",N/A,N/A,src/components/layout/Header.tsx,Persists dark/light toggle only.
+CLIENT_STORAGE,Browser localStorage,window.localStorage,planner_lifecycle_v2,JSON object map string->string,N/A,N/A,src/pages/Planner.tsx,Maps unified task key to OPEN | IN_PROGRESS | COMPLETED for ALERT and AI-sourced rows (not persisted to DB).
+CLIENT_STORAGE,Browser localStorage,window.localStorage,failure_mode_library_cache_v1,JSON {fetchedAt number; data array},failure_mode_library,5 min TTL read-through cache,src/services/supabase/intelligenceData.ts,Reduces repeat reads of failure_mode_library.
+CLIENT_URL,React Router,/insights,searchParams.fleet,string UUID,fleets.id,Optional filter for pump list,src/pages/Insights.tsx,
+CLIENT_URL,React Router,/insights,searchParams.asset,string (pumps.id),pumps.id,Selected pump for insights bundle + timeline,src/pages/Insights.tsx,
+CLIENT_URL,React Router,/analytics,searchParams.pump_id,string (pumps.id),pumps.id,Selected pump for charts,src/pages/Analytics.tsx,
+CLIENT_URL,React Router,/pumps,component state selectedPumpId,string (pumps.id),pumps.id,Asset detail view,src/pages/PumpDetails.tsx,
+CLIENT_CONTEXT,React context,src/context/TenantContext.tsx,tenantId,string,N/A,N/A,N/A,src/context/TenantContext.tsx,"Default { tenantId: '' }. Workspace scoping uses VITE_TENANT_ID from tenant.ts not this context."
+CLIENT_STATE,Ephemeral UI state,Multiple pages,useState useMemo,N/A,N/A,N/A,N/A,All page components,"Lists loading flags form drafts selections. Lost on refresh unless URL or localStorage above."
+SUPABASE,Table,public.tenants,id,uuid PK,N/A,N/A,"Settings read/write; Sidebar label .eq(id TENANT_ID) or first row",Migration 20260331120000
+SUPABASE,Table,public.tenants,name,text,N/A,N/A,Sidebar branding display,
+SUPABASE,Table,public.tenants,slug,text UNIQUE,N/A,N/A,Settings,
+SUPABASE,Table,public.tenants,created_at,timestamptz,N/A,N/A,Ordering when TENANT_ID empty,
+SUPABASE,Table,public.app_users,id,uuid PK,N/A,N/A,Settings directory,
+SUPABASE,Table,public.app_users,email,text,N/A,N/A,Settings,
+SUPABASE,Table,public.app_users,display_name,text,N/A,N/A,Settings,
+SUPABASE,Table,public.app_users,role,text default viewer,N/A,N/A,Settings,
+SUPABASE,Table,public.app_users,created_at,timestamptz,N/A,N/A,Settings,
+SUPABASE,Table,public.alert_contacts,id,uuid PK,N/A,N/A,Settings CRUD; tenant_id on insert when TENANT_ID set,
+SUPABASE,Table,public.alert_contacts,name email phone role created_at,text,N/A,N/A,Base migration,
+SUPABASE,Table,public.alert_contacts,tenant_id uuid channel,text,N/A,N/A,Settings insert uses tenant_id phone channel; extend beyond base migration in app,
+SUPABASE,Table,public.pumps,id,text or uuid PK,N/A,N/A,"Inferred from app usage; not in repo migrations","Core asset key; linked from alerts.pump_id pump_features.pump_id modules.pump_id etc."
+SUPABASE,Table,public.pumps,name location model install_date last_maintenance status,fleet_id tenant_id module_id hub_id,text uuid,N/A,fleets.id optional,"PUMP_LIST_COLUMNS in supabaseColumns.ts; PumpDetails uses select *"
+SUPABASE,Table,public.fleets,id,uuid PK,N/A,N/A,src/services/supabase/fleets.ts,"Schema not in repo migrations; app reads id name"
+SUPABASE,Table,public.fleets,name,text,N/A,N/A,Fleet selector Dashboard Insights,
+SUPABASE,Table,public.hubs,id,text/uuid PK,N/A,N/A,"FleetDashboard Settings HardwareStatus","id name status last_seen"
+SUPABASE,Table,public.modules,id,text/uuid PK,N/A,N/A,"PumpDetails FleetDashboard Settings","id name status battery_level last_seen pump_id hub_id"
+SUPABASE,Table,public.pump_readings,pump_id,text FK->pumps.id,pumps.id,time series,"Dashboard AIInsightsPanel LiveSensorPanel Copilot PumpDetails Analytics FleetDashboard",
+SUPABASE,Table,public.pump_readings,rms temperature created_at,numeric timestamptz,N/A,N/A,Telemetry charts and live panels,
+SUPABASE,Table,public.pump_features,pump_id,text FK->pumps.id,pumps.id,Latest row per pump common pattern,"Anomaly RMS temp trends peak_freq kurtosis skewness crest_factor tenant_id created_at"
+SUPABASE,Table,public.alerts,id,text/uuid PK,N/A,N/A,Alerts Dashboard Header Planner,"pump_id severity type title message status created_at tenant_id"
+SUPABASE,Table,public.alerts,status,OPEN | ACKNOWLEDGED | RESOLVED etc,N/A,N/A,State machine in Alerts page,
+SUPABASE,Table,public.alert_history,alert_id,FK->alerts.id,alerts.id,Audit on transition,src/pages/Alerts.tsx,"old_status new_status tenant_id; table not defined in repo migrations"
+SUPABASE,Table,public.pump_insights,id,uuid PK,pumps.id via pump_id,Latest generated_at desc per pump,PUMP_INSIGHTS_COLUMNS + extras,"Base columns + AI extension migration 20260401140000"
+SUPABASE,Table,public.pump_insights,pump_id,text FK,pumps.id,Required for all insight queries,
+SUPABASE,Table,public.pump_insights,tenant_id,uuid,N/A,.or tenant filter,Migration 20260401140000,
+SUPABASE,Table,public.pump_insights,health_score failure_type severity recommendation tat_hours generated_at,numeric text,N/A,N/A,Core insight card,
+SUPABASE,Table,public.pump_insights,degradation_stage maintenance_urgency overall_risk_score,integer text numeric,N/A,N/A,AI Insights degradation + risk summary,
+SUPABASE,Table,public.pump_insights,cost_if_no_action cost_with_mitigation cost_savings forecast_days_to_failure,numeric int,N/A,N/A,Cost impact card,
+SUPABASE,Table,public.pump_insights,reasoning_payload mitigation_checklist failure_predictions,jsonb,N/A,N/A,Structured AI UI blocks,
+SUPABASE,Table,public.maintenance_tasks,id,uuid PK,pumps.id via pump_id,Planner CRUD,Migration 20260331120000 vs app,"App uses task assigned_to status scheduled_date tenant_id; migration seed has different column names—align DB with app in Supabase"
+SUPABASE,Table,public.maintenance_tasks,pump_id,text FK,pumps.id,Planner insert from alert,
+SUPABASE,Table,public.maintenance_tasks,tenant_id,uuid,N/A,Insert when TENANT_ID set,Migration 20260402160000,
+SUPABASE,Table,public.fleet_risk_snapshots,id,uuid PK,N/A,Fleet-wide KPI snapshot,"Created in 20260331140000; renamed columns in 20260402160000"
+SUPABASE,Table,public.fleet_risk_snapshots,risk_score,int,N/A,N/A,RiskRadar intelligenceData.ts,Renamed from fleet_risk_score in migration 20260402160000
+SUPABASE,Table,public.fleet_risk_snapshots,trend,text,N/A,N/A,RiskRadar intelligenceData.ts,Renamed from risk_trend; also accepts UP/DOWN style via normalizeTrend
+SUPABASE,Table,public.fleet_risk_snapshots,risk_trend_percent,numeric,N/A,N/A,RiskRadar intelligenceData.ts,Falls back to numeric risk_trend column if percent column null
+SUPABASE,Table,public.fleet_risk_snapshots,predicted_failures_30d assets_trending_worse estimated_downtime_cost,int int numeric,N/A,N/A,
+SUPABASE,Table,public.fleet_risk_snapshots,maintenance_load,jsonb {week1..week4},N/A,N/A,Maintenance load chart,
+SUPABASE,Table,public.fleet_risk_snapshots,critical_assets,text[],N/A,N/A,
+SUPABASE,Table,public.fleet_risk_snapshots,tenant_id fleet_id maintenance_window,uuid uuid text,N/A,Client picks best row by fleet + tenant scope,Migration 20260402160000,
+SUPABASE,Table,public.fleet_risk_snapshots,created_at,timestamptz,N/A,Order desc limit 40 then client pick,
+SUPABASE,Table,public.asset_risk_timelines,pump_id,text PK FK,pumps.id,One row per pump,20260331140000,
+SUPABASE,Table,public.asset_risk_timelines,asset_name payload updated_at,text jsonb timestamptz,N/A,payload.stages drives RiskTimeline; fallback synthesis from pump_insights if empty,
+SUPABASE,Table,public.asset_risk_timelines,tenant_id created_at,uuid timestamptz,N/A,Tenant filter,Migration 20260402160000,
+SUPABASE,Table,public.failure_mode_library,id,uuid PK,N/A,N/A,
+SUPABASE,Table,public.failure_mode_library,failure_type text UNIQUE document jsonb sort_order int created_at,N/A,N/A,FailureIntelligence fetchFailureTypeLibrary,
+DERIVED_LOGIC,App only,N/A,fleet_risk_snapshots row selection,N/A,pumps.fleet_id,Client-side pick: exact fleet_id match then null fleet_id then latest,src/services/supabase/intelligenceData.ts,No second chained .or for fleet on same query,
+DERIVED_LOGIC,App only,N/A,AssetRiskTimeline synthesis,N/A,pump_insights.degradation_stage,When asset_risk_timelines missing or payload without stages,src/services/supabase/intelligenceData.ts,Maps 1-4 to Initial/Developing/Advanced/Critical UI stages; sets isSynthesized flag
+DERIVED_LOGIC,App only,N/A,deriveFleetMetricsFromInsights,N/A,pump_insights per pump,When no fleet_risk_snapshots rows,intelligenceData.ts,Derives KPIs and synthetic maintenance_load from severities
+REALTIME,Supabase Realtime,postgres_changes,various channels,N/A,public tables alerts pump_readings pump_features pump_insights,Subscribe on INSERT/UPDATE,See channel names in consumers,"dashboard:live header:alerts-count alerts-realtime fleet:pump_readings planner:all insights:bundle pump-details analytics:rt ai-features ai-insights LiveSensorPanel"
+AUTH,Supabase client,createClient options,persistSession,false,N/A,N/A,supabaseClient.ts,Session not persisted in browser; anon key only

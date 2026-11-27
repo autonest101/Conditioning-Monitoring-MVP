@@ -42,7 +42,7 @@ export function RecentAlerts({ alerts }: RecentAlertsProps) {
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between pb-2">
-        <CardTitle className="text-base font-medium">Recent Alerts</CardTitle>
+        <CardTitle className="text-base font-medium">Recent alerts (last 5)</CardTitle>
         <Button
           variant="ghost"
           size="sm"
@@ -57,7 +57,7 @@ export function RecentAlerts({ alerts }: RecentAlertsProps) {
           <div className="space-y-3">
             {alerts.length === 0 ? (
               <p className="text-center text-sm text-muted-foreground py-8">
-                No recent alerts
+                No recorded alerts.
               </p>
             ) : (
               alerts.map((alert) => (

@@ -17,6 +17,14 @@ export interface Pump {
   assetCategory?: string | null;
   assetSubcategory?: string | null;
   machineType?: string | null;
+  manufacturer?: string | null;
+  serialNumber?: string | null;
+  application?: string | null;
+  mountingOrientation?: string | null;
+  assetPhotoPath?: string | null;
+  nameplatePhotoPath?: string | null;
+  technicalSpecs?: Record<string, unknown> | null;
+  specificationVerificationStatus?: string | null;
   criticalityBand?: string | null;
   costPerHour?: number | null;
   plannedMaintenanceCost?: number | null;

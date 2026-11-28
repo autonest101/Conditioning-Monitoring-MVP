@@ -1,3 +1,17 @@
+# SENTINEL Monitor V1.1.1 — Asset commissioning patch
+
+**Release:** patch on frozen V1.1.0 (`sentinel-monitor-v1.1.0`).  
+**Does not retag V1.1.0.** Not automatically promoted to production.
+
+Asset Details only:
+
+- Authorized `asset-media` photographs via authenticated short-lived signed URLs (300 s). Fallback placeholder if missing or retrieval fails. Click to enlarge.
+- Equipment specifications from `pumps` columns and `technical_specs` JSONB (no raw JSON). Rated flow/head shown only when present. Provisional verification note when status is PROVISIONAL.
+- Specification plate preview when `nameplate_photo_path` is set.
+- No client upload/edit/delete. No `getPublicUrl`. Signed URLs are memory-only and cleared on sign-out or tenant change.
+
+---
+
 # SENTINEL Monitor V1.1.0 — Final production freeze
 
 **Product:** SENTINEL — Industrial Asset Intelligence Platform by AUTONEST  

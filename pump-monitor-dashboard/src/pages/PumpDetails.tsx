@@ -24,6 +24,9 @@ import { freshnessFromReceivedAt, freshnessLabel, formatRelativeAge, telemetryRa
 import { TelemetryTrendChart } from "../components/charts/TelemetryTrendChart";
 import { CollapsibleSection } from "../components/ui/collapsible-section";
 import { displayAssetCategory, displayOrNA, formatMachineType } from "../lib/domainLabels";
+import { isProvisionalVerification, parseTechnicalSpecs } from "../lib/technicalSpecs";
+import { PUMP_DETAIL_COLUMNS } from "../lib/supabaseColumns";
+import { AssetPrivateImage, ViewNameplateButton } from "../components/pump/AssetPrivateImage";
 import { completenessFromCapture, completenessLabel } from "../lib/mechanicalCondition";
 import { pickDefaultWindow } from "../services/supabase/rawWaveforms";
 import { formatDubaiDateTime } from "../lib/datetime";
@@ -53,9 +56,7 @@ type HubRow = {
   hardware_mac?: string | null;
 };
 
-const PUMP_COLUMNS =
-  "id,name,location,model,install_date,last_maintenance,status,fleet_id,module_id,hub_id," +
-  "pump_code,type,rated_power_kw,rated_rpm,asset_category,asset_subcategory,machine_type,criticality_band";
+const PUMP_COLUMNS = PUMP_DETAIL_COLUMNS;
 
 export function PumpDetails() {
   const { role } = useAuth();
@@ -197,6 +198,11 @@ export function PumpDetails() {
     };
   }, [pumpId, trendRange]);
 
+  const tech = parseTechnicalSpecs(row?.technical_specs);
+  const provisionalSpecs = isProvisionalVerification(
+    row?.specification_verification_status as string | null,
+    row?.technical_specs
+  );
   const specsComplete = Boolean(row?.model && row?.rated_power_kw != null && row?.rated_rpm != null);
   const baseline = evaluateBaseline({
     validCount,
@@ -245,9 +251,12 @@ export function PumpDetails() {
         <AssetHierarchySelectors requireAsset showSensor={sensorsOnAsset.length > 1} />
 
         <div className="grid gap-3 lg:grid-cols-[180px_1fr]">
-          <div className="rounded-lg border bg-muted/30 flex items-center justify-center min-h-[140px] p-3 text-center text-xs text-muted-foreground">
-            Asset photo not available.
-          </div>
+          <AssetPrivateImage
+            path={row?.asset_photo_path as string | null}
+            alt={`${name} photograph`}
+            placeholder="Asset photo not available."
+            previewTitle="Asset photograph"
+          />
           <Card>
             <CardContent className="p-3">
               <div className="flex flex-wrap items-center gap-2 mb-2">
@@ -262,7 +271,14 @@ export function PumpDetails() {
                   k="Type"
                   v={formatMachineType((row?.machine_type as string) ?? (row?.type as string))}
                 />
+                <Spec k="Manufacturer" v={displayOrNA(row?.manufacturer as string)} />
                 <Spec k="Model" v={displayOrNA(row?.model as string)} />
+                <Spec k="Serial number" v={displayOrNA(row?.serial_number as string)} />
+                <Spec k="Application" v={displayOrNA(row?.application as string)} />
+                <Spec
+                  k="Mounting orientation"
+                  v={formatMachineType(row?.mounting_orientation as string)}
+                />
                 <Spec
                   k="Rated power"
                   v={row?.rated_power_kw != null ? `${fmtDecimal2(Number(row.rated_power_kw))} kW` : "Not recorded"}
@@ -270,17 +286,32 @@ export function PumpDetails() {
                 <Spec k="Rated RPM" v={row?.rated_rpm != null ? fmtWhole(Number(row.rated_rpm)) : "Not recorded"} />
                 <Spec k="Actual RPM" v="Not verified" />
                 <Spec k="Location" v={displayOrNA(row?.location as string)} />
+                {tech.ratedFlowLps != null && tech.ratedFlowM3h != null ? (
+                  <Spec
+                    k="Rated flow"
+                    v={`${fmtDecimal2(tech.ratedFlowLps)} L/s (${fmtDecimal2(tech.ratedFlowM3h)} m³/h)`}
+                  />
+                ) : null}
+                {tech.ratedHeadM != null ? (
+                  <Spec k="Rated head" v={`${fmtDecimal2(tech.ratedHeadM)} m`} />
+                ) : null}
                 <Spec
                   k="Installed"
                   v={row?.install_date ? formatDate(String(row.install_date)) : "Not recorded"}
                 />
                 <Spec k="Criticality" v={displayOrNA(row?.criticality_band as string)} />
               </div>
+              {provisionalSpecs ? (
+                <p className="text-[11px] text-muted-foreground mt-2">
+                  Specifications pending verification
+                </p>
+              ) : null}
               {!specsComplete ? (
                 <p className="text-[11px] text-muted-foreground mt-2">
                   Commissioning incomplete: model, rated power or rated speed not recorded.
                 </p>
               ) : null}
+              <ViewNameplateButton path={row?.nameplate_photo_path as string | null} />
             </CardContent>
           </Card>
         </div>

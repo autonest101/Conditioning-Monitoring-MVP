@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -21,6 +22,7 @@ import type {
   UserAccessViewRow,
 } from "../types/access";
 import { clientNavFallback } from "../lib/featureAccess";
+import { clearAssetMediaCache } from "../services/supabase/assetMedia";
 
 export type AuthContextValue = {
   user: User | null;
@@ -185,6 +187,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [allowedFeatures, setAllowedFeatures] = useState<TenantFeatureViewRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [accessError, setAccessError] = useState<string | null>(null);
+  const prevTenantId = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    if (prevTenantId.current === undefined) {
+      prevTenantId.current = tenantId;
+      return;
+    }
+    if (prevTenantId.current !== tenantId) {
+      clearAssetMediaCache();
+      prevTenantId.current = tenantId;
+    }
+  }, [tenantId]);
 
   const hydrateFromAccess = useCallback(async (u: User) => {
     setAccessError(null);
@@ -281,6 +295,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(sess?.user ?? null);
 
       if (!sess?.user || !supabase) {
+        clearAssetMediaCache();
         clearAuthTenantRuntime();
         setAuthUserId(null);
         setTenantId(null);
@@ -335,6 +350,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       /* ignore */
     }
+    clearAssetMediaCache();
     clearAuthTenantRuntime();
     if (supabase) await supabase.auth.signOut();
     setUser(null);

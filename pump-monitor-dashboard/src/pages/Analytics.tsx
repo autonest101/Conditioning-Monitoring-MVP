@@ -50,6 +50,10 @@ import { downloadCsv } from "../lib/csvExport";
 import { fmtDecimal2 } from "../lib/formatDisplay";
 import { RawWaveformChart } from "../components/charts/RawWaveformChart";
 import { SignalQualityCard } from "../components/pump/SignalQualityCard";
+import { PAGE_COPY } from "../config/branding";
+import { AssetHierarchySelectors } from "../components/shared/AssetHierarchySelectors";
+import { formatAccel } from "../lib/units";
+import { useAccelUnit } from "../context/AccelUnitContext";
 
 type PumpRow = {
   id: string;
@@ -80,10 +84,10 @@ function mapPump(p: PumpRow): Pump {
 }
 
 export function Analytics() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { unit } = useAccelUnit();
+  const [searchParams] = useSearchParams();
   const pumpIdFromUrl = searchParams.get("pump_id");
 
-  const [pumps, setPumps] = useState<Pump[]>([]);
   const [selectedPumpId, setSelectedPumpId] = useState("");
   const [windows, setWindows] = useState<SignalWindowMeta[]>([]);
   const [selectedWindowId, setSelectedWindowId] = useState("");
@@ -93,8 +97,9 @@ export function Analytics() {
   const [rawLoading, setRawLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [axis, setAxis] = useState<FftAxis>("combined");
-  const [rpmInput, setRpmInput] = useState("3000");
+  const [rpmInput, setRpmInput] = useState("");
   const [rpmEnabled, setRpmEnabled] = useState(false);
+  const [expand, setExpand] = useState<"none" | "wave" | "fft">("none");
   const [showOriginal, setShowOriginal] = useState(false);
   const [lockedWindowId, setLockedWindowId] = useState<string | null>(null);
 
@@ -116,7 +121,6 @@ export function Analytics() {
         return;
       }
       const list = ((data ?? []) as unknown as PumpRow[]).map(mapPump);
-      setPumps(list);
       const initial =
         (pumpIdFromUrl && list.some((p) => p.id === pumpIdFromUrl) && pumpIdFromUrl) ||
         list[0]?.id ||
@@ -128,12 +132,6 @@ export function Analytics() {
       cancelled = true;
     };
   }, [pumpIdFromUrl]);
-
-  const onPumpChange = (id: string) => {
-    setSelectedPumpId(id);
-    setLockedWindowId(null);
-    setSearchParams({ pump_id: id });
-  };
 
   useEffect(() => {
     if (!selectedPumpId) return;
@@ -205,8 +203,6 @@ export function Analytics() {
     return shaftHarmonicsHz(assumedRpm, activeSpec.nyquistHz);
   }, [rpmEnabled, assumedRpm, activeSpec]);
 
-  const selectedPump = pumps.find((p) => p.id === selectedPumpId);
-
   const exportWaveform = useCallback(() => {
     if (!waveform) return;
     downloadCsv(
@@ -275,34 +271,18 @@ export function Analytics() {
   return (
     <div className="min-h-screen">
       <Header
-        title="Deep Analysis"
-        subtitle="Why it is happening — diagnostic capture workspace"
+        title={PAGE_COPY.deepAnalysis.title}
+        subtitle={PAGE_COPY.deepAnalysis.subtitle}
       />
-      <div className="p-6 space-y-6">
+      <div className="p-4 space-y-3">
         {error ? (
           <p className="text-xs text-destructive" role="alert">
             {error}
           </p>
         ) : null}
 
+        <AssetHierarchySelectors requireAsset showSensor />
         <div className="flex flex-wrap gap-3">
-          {pumps.length > 1 ? (
-            <Select value={selectedPumpId || undefined} onValueChange={onPumpChange}>
-              <SelectTrigger className="w-[280px]">
-                <SelectValue placeholder="Select asset" />
-              </SelectTrigger>
-              <SelectContent>
-                {pumps.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : (
-            <p className="text-sm font-medium self-center">{selectedPump?.name ?? "—"}</p>
-          )}
-
           {windows.length === 0 && !loading ? (
             <p className="text-sm text-muted-foreground self-center">No RAW captures.</p>
           ) : (
@@ -353,8 +333,8 @@ export function Analytics() {
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6 text-sm">
-          <Kpi label="Combined RMS" value={recon ? `${fmtDecimal2(recon.combinedRms)} g` : "—"} hint="from capture" />
-          <Kpi label="Vector peak" value={recon ? `${fmtDecimal2(recon.vectorPeak)} g` : "—"} />
+          <Kpi label="Combined RMS" value={recon ? formatAccel(recon.combinedRms, unit) : "—"} hint="from capture" />
+          <Kpi label="Vector peak" value={recon ? formatAccel(recon.vectorPeak, unit) : "—"} />
           <Kpi label="Crest factor" value={recon ? fmtDecimal2(recon.crestFactor) : "—"} />
           <Kpi
             label="Dominant freq"
@@ -367,11 +347,26 @@ export function Analytics() {
           <Kpi label="Nyquist" value={recon ? `${(recon.sampleRateHz / 2).toFixed(0)} Hz` : "—"} />
         </div>
 
-        <div className="grid gap-4 xl:grid-cols-2">
+        <div className={`grid gap-3 ${expand === "none" ? "xl:grid-cols-2" : "grid-cols-1"}`}>
+          {expand !== "fft" ? (
+          <div>
+          <div className="flex justify-end mb-1">
+            <Button type="button" size="sm" variant="ghost" className="h-6 text-xs" onClick={() => setExpand(expand === "wave" ? "none" : "wave")}>
+              {expand === "wave" ? "Side by side" : "Expand"}
+            </Button>
+          </div>
           <RawWaveformChart waveform={displayWaveform} loading={rawLoading} error={null} compact />
+          </div>
+          ) : null}
+          {expand !== "wave" ? (
           <Card>
             <CardHeader className="pb-2">
+              <div className="flex justify-between gap-2">
               <CardTitle className="text-base">Frequency spectrum (FFT)</CardTitle>
+              <Button type="button" size="sm" variant="ghost" className="h-6 text-xs" onClick={() => setExpand(expand === "fft" ? "none" : "fft")}>
+                {expand === "fft" ? "Side by side" : "Expand"}
+              </Button>
+              </div>
               <CardDescription>
                 Hann-windowed exact-length DFT. Δf = Fs/N ≈ 1.667 Hz at 200 Hz / 120 samples. Nyquist
                 100 Hz. Experimental — sensor calibration pending. Do not treat peaks as confirmed
@@ -391,9 +386,25 @@ export function Analytics() {
                   </Button>
                 ))}
               </div>
+              <div className="flex flex-wrap items-end gap-2 pt-2">
+                <div>
+                  <Label htmlFor="rpm" className="text-[10px]">Reference RPM</Label>
+                  <Input
+                    id="rpm"
+                    className="h-7 w-28"
+                    value={rpmInput}
+                    placeholder="optional"
+                    onChange={(e) => {
+                      setRpmInput(e.target.value);
+                      setRpmEnabled(e.target.value.trim().length > 0);
+                    }}
+                  />
+                </div>
+                <p className="text-[10px] text-muted-foreground">Assumed reference RPM — not measured.</p>
+              </div>
             </CardHeader>
             <CardContent>
-              <div className="h-[280px]">
+              <div className="h-[220px]">
                 {!eligibility.eligible ? (
                   <p className="text-sm text-muted-foreground py-16 text-center">{eligibility.reason}</p>
                 ) : activeSpec ? (
@@ -429,6 +440,7 @@ export function Analytics() {
               </div>
             </CardContent>
           </Card>
+          ) : null}
         </div>
 
         <SignalQualityCard

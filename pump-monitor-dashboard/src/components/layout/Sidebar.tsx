@@ -37,7 +37,7 @@ function iconFor(pageKey: string | undefined, path: string) {
 function displayLabel(item: TenantNavigationViewRow, to: string): string {
   const key = (item.page_key ?? "").toUpperCase();
   if (key.includes("OVERVIEW") || to === "/overview") return "Overview";
-  if (key.includes("ALERT") || to === "/alerts") return LABELS.alertsAndEvents.replace(" & Events", "");
+  if (key.includes("ALERT") || to === "/alerts") return "Alerts";
   if (key.includes("DEEP") || key.includes("ANALYTIC") || to === "/analytics") return "Deep Analysis";
   if (key.includes("ASSET") || key.includes("PUMP") || to === "/pumps") return "Asset Details";
   return item.page_name ?? item.page_key ?? to;
@@ -51,15 +51,17 @@ export function Sidebar() {
   const pages = useMemo(() => {
     const seen = new Set<string>();
     const out: TenantNavigationViewRow[] = [];
-    const ordered = [...allowedPages].sort(
-      (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
-    );
-    for (const item of ordered) {
+    const NAV_ORDER = ["/overview", "/pumps", "/analytics", "/alerts"];
+    const byPath = new Map<string, TenantNavigationViewRow>();
+    for (const item of allowedPages) {
       const to = resolveNavRoutePath(item);
-      if (!CLIENT_PATHS.has(to)) continue;
-      if (seen.has(to)) continue;
+      if (!CLIENT_PATHS.has(to) || seen.has(to)) continue;
       seen.add(to);
-      out.push(item);
+      byPath.set(to, item);
+    }
+    for (const path of NAV_ORDER) {
+      const item = byPath.get(path);
+      if (item) out.push(item);
     }
     return out;
   }, [allowedPages]);
@@ -151,9 +153,7 @@ export function Sidebar() {
               {LABELS.dataConnectivity}
             </div>
             <p className="mt-1 text-[11px] text-foreground leading-snug">{connectivity}</p>
-            <p className="mt-1 text-[10px] text-muted-foreground">
-              Freshness of last received measurement — not gateway online proof.
-            </p>
+            <p className="mt-1 text-[10px] text-muted-foreground">Received-measurement freshness.</p>
           </div>
           <Button
             variant="ghost"

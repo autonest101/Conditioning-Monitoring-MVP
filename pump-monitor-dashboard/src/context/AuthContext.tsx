@@ -330,6 +330,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applySession]);
 
   const signOut = useCallback(async () => {
+    try {
+      sessionStorage.removeItem("sentinel.assetSelection");
+    } catch {
+      /* ignore */
+    }
     clearAuthTenantRuntime();
     if (supabase) await supabase.auth.signOut();
     setUser(null);

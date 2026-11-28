@@ -1,81 +1,39 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { Header } from "../components/layout/Header";
 import { Badge } from "../components/ui/badge";
 import { useAuth } from "../context/AuthContext";
 import { PumpForm } from "../components/dashboard/PumpForm";
 import { isValidVibrationSummary } from "../utils/signalProcessing";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../components/ui/select";
+import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Skeleton } from "../components/ui/skeleton";
 import { supabase } from "../lib/supabaseClient";
 import { applyTenantFilter } from "../lib/tenant";
-import { FleetSelector } from "../components/dashboard/FleetSelector";
-import { fetchFleetsForTenant, type FleetOption } from "../services/supabase/fleets";
-import type { Pump, PumpDetails as PumpDetailsType, Alert } from "../types";
-import { ArrowLeft } from "lucide-react";
-import { formatDate, formatDateTime } from "../lib/utils";
+import { PAGE_COPY } from "../config/branding";
+import { formatDate } from "../lib/utils";
 import { fmtDecimal2, fmtWhole } from "../lib/formatDisplay";
 import {
+  countValidSummariesForPump,
   getLatestModuleTelemetry,
   getModuleTelemetryHistory,
   mapModuleTelemetryRow,
 } from "../services/supabase/moduleTelemetry";
-import { listSignalWindows, pickDefaultWindow } from "../services/supabase/rawWaveforms";
-import type {
-  ModuleTelemetry,
-  SignalWindowMeta,
-  TelemetryRangeKey,
-  TelemetryTrendPoint,
-} from "../types/telemetry";
-import {
-  freshnessFromReceivedAt,
-  telemetryRangeMs,
-} from "../lib/telemetryStatus";
-import { engineeringObservations } from "../lib/engineeringObservations";
-import { LiveConditionKpis } from "../components/pump/LiveConditionKpis";
-import { HardwareStatus } from "../components/dashboard/HardwareStatus";
+import type { ModuleTelemetry, TelemetryRangeKey, TelemetryTrendPoint } from "../types/telemetry";
+import { freshnessFromReceivedAt, freshnessLabel, formatRelativeAge, telemetryRangeMs } from "../lib/telemetryStatus";
 import { TelemetryTrendChart } from "../components/charts/TelemetryTrendChart";
 import { CollapsibleSection } from "../components/ui/collapsible-section";
-import { LABELS, displayAssetCategory, displayOrNA } from "../lib/domainLabels";
-import {
-  completenessFromCapture,
-  completenessLabel,
-  mechanicalConditionForPilot,
-  mechanicalConditionLabel,
-} from "../lib/mechanicalCondition";
+import { displayAssetCategory, displayOrNA } from "../lib/domainLabels";
+import { completenessFromCapture, completenessLabel } from "../lib/mechanicalCondition";
 import { formatDubaiDateTime } from "../lib/datetime";
+import { AssetHierarchySelectors } from "../components/shared/AssetHierarchySelectors";
+import { useAssetSelection } from "../context/AssetSelectionContext";
+import { useAccelUnit } from "../context/AccelUnitContext";
+import { formatAccel, formatTemperatureC, maskHardwareId } from "../lib/units";
+import { assessmentLabel, evaluateBaseline } from "../lib/baselineReadiness";
+import { BRAND } from "../config/branding";
 
-type PumpRow = {
-  id: string;
-  name: string | null;
-  location: string | null;
-  model: string | null;
-  install_date: string | null;
-  last_maintenance: string | null;
-  status: string | null;
-  module_id?: string | null;
-  fleet_id?: string | null;
-  hub_id?: string | null;
-  pump_code?: string | null;
-  type?: string | null;
-  rated_power_kw?: number | null;
-  rated_rpm?: number | null;
-  asset_category?: string | null;
-  asset_subcategory?: string | null;
-  machine_type?: string | null;
-  criticality_band?: string | null;
-  manufacturer?: string | null;
-  orientation?: string | null;
-};
-
+type PumpRow = Record<string, unknown>;
 type ModuleRow = {
   id: string;
   name: string | null;
@@ -85,296 +43,146 @@ type ModuleRow = {
   battery_level?: number | null;
   last_seen?: string | null;
   module_code?: string | null;
+  hardware_mac?: string | null;
 };
-
-type AlertRow = {
+type HubRow = {
   id: string;
-  pump_id: string | null;
-  severity: string | null;
-  type: string | null;
-  message: string | null;
-  status: string | null;
-  created_at: string;
+  name: string | null;
+  hub_code?: string | null;
+  hardware_mac?: string | null;
 };
-
-function mapPumpRow(p: PumpRow): Pump {
-  return {
-    id: p.id,
-    name: p.name ?? p.id,
-    location: p.location ?? "Not available",
-    model: p.model ?? "Not available",
-    installDate: p.install_date ?? "",
-    lastMaintenance: p.last_maintenance ?? "",
-    status: "Normal",
-    fleetId: p.fleet_id ?? null,
-    pumpCode: p.pump_code ?? null,
-    type: p.type ?? null,
-    ratedPowerKw: p.rated_power_kw ?? null,
-    ratedRpm: p.rated_rpm ?? null,
-    assetCategory: p.asset_category ?? null,
-    assetSubcategory: p.asset_subcategory ?? null,
-    machineType: p.machine_type ?? null,
-    criticalityBand: p.criticality_band ?? null,
-  };
-}
-
-function mapAlert(a: AlertRow, pumpId: string, pumpName: string): Alert {
-  const rawType = String(a.type ?? "").toLowerCase();
-  const t =
-    rawType === "vibration" ||
-    rawType === "temperature" ||
-    rawType === "health" ||
-    rawType === "maintenance"
-      ? rawType
-      : "health";
-  const rawSev = String(a.severity ?? "").toLowerCase();
-  const sev =
-    rawSev === "critical" || rawSev === "high" || rawSev === "medium" || rawSev === "low"
-      ? rawSev
-      : "low";
-  return {
-    id: a.id,
-    pumpId: a.pump_id ?? pumpId,
-    pumpName,
-    type: t as Alert["type"],
-    severity: sev as Alert["severity"],
-    message: a.message ?? "No message",
-    timestamp: a.created_at,
-    acknowledged: (a.status ?? "").toUpperCase() === "RESOLVED",
-  };
-}
 
 const PUMP_COLUMNS =
   "id,name,location,model,install_date,last_maintenance,status,fleet_id,module_id,hub_id," +
-  "pump_code,type,rated_power_kw,rated_rpm,asset_category,asset_subcategory,machine_type," +
-  "criticality_band";
+  "pump_code,type,rated_power_kw,rated_rpm,asset_category,asset_subcategory,machine_type,criticality_band";
 
 export function PumpDetails() {
-  const { tenantName, role } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { role } = useAuth();
   const navigate = useNavigate();
-  const pumpId = searchParams.get("id") || "";
-  const fleetParam = searchParams.get("fleet") || "";
+  const { unit } = useAccelUnit();
+  const { fleets, selection, windows, sensorsOnAsset, setWindowId } = useAssetSelection();
+  const pumpId = selection.assetId;
+  const revealHw = role === "admin";
 
-  const [pumps, setPumps] = useState<Pump[]>([]);
-  const [fleets, setFleets] = useState<FleetOption[]>([]);
-  const [details, setDetails] = useState<PumpDetailsType | null>(null);
-  const [pumpRow, setPumpRow] = useState<PumpRow | null>(null);
-  const [pumpAlerts, setPumpAlerts] = useState<Alert[]>([]);
+  const [row, setRow] = useState<PumpRow | null>(null);
+  const [modules, setModules] = useState<ModuleRow[]>([]);
+  const [hubs, setHubs] = useState<HubRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [linkedModules, setLinkedModules] = useState<ModuleRow[]>([]);
-  const [hubName, setHubName] = useState<string | null>(null);
-
   const [telemetry, setTelemetry] = useState<ModuleTelemetry | null>(null);
-  const [telemetryError, setTelemetryError] = useState<string | null>(null);
   const [trend, setTrend] = useState<TelemetryTrendPoint[]>([]);
   const [trendRange, setTrendRange] = useState<TelemetryRangeKey>("24H");
-  const [windows, setWindows] = useState<SignalWindowMeta[]>([]);
+  const [validCount, setValidCount] = useState(0);
+  const [firstValid, setFirstValid] = useState<string | null>(null);
+  const [maintNote, setMaintNote] = useState<string>("No maintenance records available for this asset.");
 
-  const selectedFleetId = useMemo(() => {
-    if (fleets.length === 0) return "";
-    if (fleetParam && fleets.some((f) => f.id === fleetParam)) return fleetParam;
-    const fromPump = pumps.find((p) => p.id === pumpId)?.fleetId;
-    if (fromPump && fleets.some((f) => f.id === fromPump)) return fromPump;
-    return fleets[0].id;
-  }, [fleets, fleetParam, pumps, pumpId]);
-
-  const fleetPumps = useMemo(() => {
-    if (fleets.length <= 1) return pumps;
-    if (!selectedFleetId) return pumps;
-    return pumps.filter((p) => (p.fleetId ?? null) === selectedFleetId);
-  }, [pumps, fleets.length, selectedFleetId]);
-
-  const pumpSelectValue = useMemo(() => {
-    if (fleetPumps.length === 0) return undefined;
-    return fleetPumps.some((p) => p.id === pumpId) ? pumpId : fleetPumps[0].id;
-  }, [fleetPumps, pumpId]);
-
-  const moduleId = linkedModules[0]?.id ?? pumpRow?.module_id ?? telemetry?.moduleId ?? null;
-  const latestCapture = windows[0] ?? pickDefaultWindow(windows);
+  const latestCapture = windows[0] ?? null;
+  const groupName =
+    fleets.find((f) => f.id === (row?.fleet_id as string))?.name ??
+    fleets.find((f) => f.id === selection.fleetId)?.name;
 
   useEffect(() => {
-    if (fleetPumps.length === 0 || !pumpId) return;
-    if (!fleetPumps.some((p) => p.id === pumpId)) {
-      setSearchParams({
-        id: fleetPumps[0].id,
-        ...(selectedFleetId ? { fleet: selectedFleetId } : {}),
-      });
+    if (!pumpId || !supabase) {
+      setLoading(false);
+      return;
     }
-  }, [fleetPumps, pumpId, setSearchParams, selectedFleetId]);
-
-  useEffect(() => {
-    const loadPumps = async () => {
-      if (!supabase) {
-        setError("Supabase is not configured.");
-        return;
-      }
-      let pumpsRes = await applyTenantFilter(
-        supabase.from("pumps").select(PUMP_COLUMNS).order("id", { ascending: true })
-      );
-      if (pumpsRes.error) {
-        pumpsRes = await applyTenantFilter(
-          supabase.from("pumps").select("*").order("id", { ascending: true })
-        );
-      }
-      const fleetList = await fetchFleetsForTenant();
-      if (pumpsRes.error) {
-        setError(pumpsRes.error.message);
-        return;
-      }
-      const pumpList = ((pumpsRes.data ?? []) as unknown as PumpRow[]).map(mapPumpRow);
-      setPumps(pumpList);
-      setFleets(fleetList);
-      if (!pumpId && pumpList.length > 0) {
-        const fid = pumpList[0].fleetId ?? fleetList[0]?.id ?? "";
-        setSearchParams({ id: pumpList[0].id, ...(fid ? { fleet: fid } : {}) });
-      }
-    };
-    void loadPumps();
-  }, [pumpId, setSearchParams]);
-
-  useEffect(() => {
-    if (!pumpId) return;
-    const loadPumpDetails = async () => {
+    let cancelled = false;
+    void (async () => {
       setLoading(true);
-      setDetails(null);
-      setError(null);
-      setLinkedModules([]);
-      setHubName(null);
-      if (!supabase) {
-        setError("Supabase is not configured.");
+      let pumpRes = await applyTenantFilter(
+        supabase.from("pumps").select(PUMP_COLUMNS).eq("id", pumpId)
+      ).maybeSingle();
+      if (pumpRes.error) {
+        pumpRes = await applyTenantFilter(supabase.from("pumps").select("*").eq("id", pumpId)).maybeSingle();
+      }
+      if (cancelled) return;
+      if (pumpRes.error) {
+        setError(pumpRes.error.message);
         setLoading(false);
         return;
       }
-      const client = supabase;
-      try {
-        let pumpRes = await applyTenantFilter(
-          client.from("pumps").select(PUMP_COLUMNS).eq("id", pumpId)
-        ).maybeSingle();
-        if (pumpRes.error) {
-          pumpRes = await applyTenantFilter(
-            client.from("pumps").select("*").eq("id", pumpId)
-          ).maybeSingle();
-        }
-        const alertsRes = await applyTenantFilter(
-          client.from("alerts").select("id,pump_id,severity,type,message,status,created_at").eq("pump_id", pumpId)
-        )
-          .order("created_at", { ascending: false })
-          .limit(20);
-
-        if (pumpRes.error) {
-          setError(pumpRes.error.message);
-          return;
-        }
-        const row = pumpRes.data as PumpRow | null;
-        setPumpRow(row);
-        const mapped = row ? mapPumpRow(row) : null;
-        if (mapped) {
-          setDetails({
-            ...mapped,
-            summary: {
-              pumpId,
-              healthScore: 0,
-              rmsVibration: 0,
-              temperature: 0,
-              status: mapped.status,
-              lastUpdated: new Date().toISOString(),
-            },
-          });
-        }
-
-        const { data: modulesByPump } = await applyTenantFilter(
-          client
-            .from("modules")
-            .select("id,name,hub_id,pump_id,status,battery_level,last_seen,module_code")
-            .eq("pump_id", pumpId)
-        );
-        const modulesList = (modulesByPump ?? []) as ModuleRow[];
-        setLinkedModules(modulesList);
-
-        const hubId = row?.hub_id ?? modulesList[0]?.hub_id;
-        if (hubId) {
-          const h = await applyTenantFilter(
-            client.from("hubs").select("id,name,hub_code").eq("id", hubId)
-          ).maybeSingle();
-          const hd = h.data as { name?: string; hub_code?: string } | null;
-          setHubName(hd?.name ?? hd?.hub_code ?? null);
-        }
-
-        if (alertsRes.error) setError(alertsRes.error.message);
-        setPumpAlerts(
-          ((alertsRes.data ?? []) as AlertRow[]).map((a) =>
-            mapAlert(a, pumpId, mapped?.name ?? pumpId)
-          )
-        );
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to load asset details.");
-        setDetails(null);
-      } finally {
-        setLoading(false);
+      setRow((pumpRes.data as unknown as PumpRow) ?? null);
+      const mod = await applyTenantFilter(
+        supabase
+          .from("modules")
+          .select("id,name,hub_id,pump_id,status,battery_level,last_seen,module_code")
+          .eq("pump_id", pumpId)
+      );
+      setModules((mod.data ?? []) as ModuleRow[]);
+      const hubIds = [
+        ...new Set(
+          [
+            (pumpRes.data as unknown as PumpRow | null)?.hub_id as string | undefined,
+            ...((mod.data ?? []) as ModuleRow[]).map((m) => m.hub_id ?? ""),
+          ].filter(Boolean)
+        ),
+      ];
+      if (hubIds.length) {
+        const h = await applyTenantFilter(supabase.from("hubs").select("id,name,hub_code").in("id", hubIds));
+        setHubs((h.data ?? []) as HubRow[]);
+      } else setHubs([]);
+      const tasks = await applyTenantFilter(
+        supabase.from("maintenance_tasks").select("id,status,title,due_date").eq("pump_id", pumpId).limit(5)
+      );
+      if (!tasks.error && tasks.data && (tasks.data as unknown[]).length > 0) {
+        setMaintNote("Open or scheduled tasks exist. Completed maintenance history is not confirmed in this view.");
+      } else {
+        setMaintNote("No maintenance records available for this asset.");
       }
+      setError(null);
+      setLoading(false);
+    })();
+    return () => {
+      cancelled = true;
     };
-    void loadPumpDetails();
   }, [pumpId]);
 
   useEffect(() => {
     if (!pumpId) return;
     let cancelled = false;
-    const scope = { pumpId, moduleId: moduleId ?? undefined };
+    const scope = { pumpId, moduleId: selection.sensorId || undefined };
     void (async () => {
-      const [latest, hist] = await Promise.all([
+      const [latest, hist, counts] = await Promise.all([
         getLatestModuleTelemetry(scope),
         getModuleTelemetryHistory(scope, trendRange),
+        countValidSummariesForPump(pumpId),
       ]);
       if (cancelled) return;
-      setTelemetryError(latest.error ?? hist.error);
       setTelemetry(latest.data);
       setTrend(hist.data);
+      setValidCount(counts.valid);
+      setFirstValid(counts.firstAt);
     })();
     return () => {
       cancelled = true;
     };
-  }, [pumpId, moduleId, trendRange]);
-
-  useEffect(() => {
-    if (!pumpId) return;
-    let cancelled = false;
-    void listSignalWindows({ pumpId, moduleId: moduleId ?? undefined }).then(({ data, error: listErr }) => {
-      if (cancelled) return;
-      if (listErr) setError(listErr);
-      setWindows(data);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [pumpId, moduleId]);
+  }, [pumpId, selection.sensorId, trendRange]);
 
   useEffect(() => {
     if (!pumpId || !supabase) return;
     const client = supabase;
     const channel = client
-      .channel(`pump-details-live:${pumpId}`)
+      .channel(`asset-details:${pumpId}`)
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "module_telemetry", filter: `pump_id=eq.${pumpId}` },
         (payload) => {
-          const row = mapModuleTelemetryRow(payload.new as Record<string, unknown>);
-          setTelemetry(row);
+          const mapped = mapModuleTelemetryRow(payload.new as Record<string, unknown>);
+          setTelemetry(mapped);
           const windowMs = telemetryRangeMs(trendRange);
           const cutoff = windowMs == null ? 0 : Date.now() - windowMs;
-          const t = new Date(row.capturedAt).getTime();
+          const t = new Date(mapped.capturedAt).getTime();
           if (Number.isFinite(t) && t >= cutoff) {
             setTrend((prev) =>
               [
                 ...prev,
                 {
-                  capturedAt: row.capturedAt,
-                  rmsG: row.vibrationRmsG,
-                  peakG: row.peakG,
-                  sequenceNo: row.sequenceNo,
-                  sensorStatus: row.sensorStatus,
-                  valid: isValidVibrationSummary(row.vibrationRmsG, row.peakG, row.sensorStatus),
+                  capturedAt: mapped.capturedAt,
+                  rmsG: mapped.vibrationRmsG,
+                  peakG: mapped.peakG,
+                  sequenceNo: mapped.sequenceNo,
+                  sensorStatus: mapped.sensorStatus,
+                  valid: isValidVibrationSummary(mapped.vibrationRmsG, mapped.peakG, mapped.sensorStatus),
                 },
               ].slice(-400)
             );
@@ -387,292 +195,279 @@ export function PumpDetails() {
     };
   }, [pumpId, trendRange]);
 
-  const handleFleetChange = (fid: string) => {
-    const inFleet = pumps.filter((p) => (p.fleetId ?? null) === fid);
-    const nextId = inFleet.some((p) => p.id === pumpId) ? pumpId : inFleet[0]?.id ?? pumpId;
-    setSearchParams({ id: nextId, fleet: fid });
-  };
+  const specsComplete = Boolean(row?.model && row?.rated_power_kw != null && row?.rated_rpm != null);
+  const baseline = evaluateBaseline({
+    validCount,
+    firstValidAt: firstValid,
+    specsComplete,
+  });
+  const vibOk = isValidVibrationSummary(telemetry?.vibrationRmsG, telemetry?.peakG, telemetry?.sensorStatus);
+  const freshness = freshnessFromReceivedAt(telemetry?.capturedAt);
 
-  const handlePumpChange = (newPumpId: string) => {
-    setSearchParams({
-      id: newPumpId,
-      ...(selectedFleetId ? { fleet: selectedFleetId } : {}),
-    });
-  };
-
-  const groupName = fleets.find((f) => f.id === (details?.fleetId ?? selectedFleetId))?.name;
-  const specKnown = Boolean(
-    details &&
-      (details.ratedPowerKw != null ||
-        details.ratedRpm != null ||
-        details.assetCategory ||
-        details.machineType)
-  );
+  const validHist = trend.filter((t) => t.valid && t.rmsG != null);
+  const regimeNote = useMemo(() => {
+    if (validHist.length < 8) return null;
+    const mid = Math.floor(validHist.length / 2);
+    const a = avg(validHist.slice(0, mid).map((p) => p.rmsG as number));
+    const b = avg(validHist.slice(mid).map((p) => p.rmsG as number));
+    if (a > 0 && Math.abs(b - a) / a > 0.2) {
+      return b > a
+        ? "Later valid measurements show a higher vibration regime than earlier in this range."
+        : "Later valid measurements show a lower vibration regime than earlier in this range.";
+    }
+    return "Valid measurements in this range do not show a large RMS regime change.";
+  }, [validHist]);
 
   if (loading) {
     return (
-      <div className="min-h-screen">
-        <Header title="Asset Details" subtitle="Loading..." />
-        <div className="p-6 space-y-4">
-          <Skeleton className="h-10 w-64" />
-          <Skeleton className="h-48" />
+      <div>
+        <Header title={PAGE_COPY.assetDetails.title} subtitle={PAGE_COPY.assetDetails.subtitle} />
+        <div className="p-4">
+          <Skeleton className="h-40" />
         </div>
       </div>
     );
   }
 
-  return (
-    <div className="min-h-screen">
-      <Header title="Asset Details" subtitle="What is happening to this equipment" />
+  const name = String(row?.name ?? "Asset");
 
-      <div className="p-6 space-y-5">
-        {error && (
+  return (
+    <div>
+      <Header title={PAGE_COPY.assetDetails.title} subtitle={PAGE_COPY.assetDetails.subtitle} />
+      <div className="p-4 space-y-3">
+        {error ? (
           <p className="text-xs text-destructive" role="alert">
             {error}
           </p>
-        )}
-        {telemetryError && (
-          <p className="text-xs text-muted-foreground" role="status">
-            Live telemetry: {telemetryError}
-          </p>
-        )}
+        ) : null}
+        <AssetHierarchySelectors requireAsset showSensor={sensorsOnAsset.length > 1} />
 
-        <div className="flex flex-wrap items-center gap-3">
-          <Button variant="ghost" size="sm" onClick={() => navigate("/overview")} className="gap-2">
-            <ArrowLeft className="h-4 w-4" />
-            Overview
-          </Button>
-          {fleets.length > 1 && selectedFleetId ? (
-            <FleetSelector
-              fleets={fleets}
-              selectedFleetId={selectedFleetId}
-              onFleetChange={handleFleetChange}
-            />
-          ) : null}
-          {fleetPumps.length > 1 && pumpSelectValue ? (
-            <Select value={pumpSelectValue} onValueChange={handlePumpChange}>
-              <SelectTrigger className="w-[280px]">
-                <SelectValue placeholder="Select an asset" />
-              </SelectTrigger>
-              <SelectContent>
-                {fleetPumps.map((pump) => (
-                  <SelectItem key={pump.id} value={pump.id}>
-                    {pump.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
-        </div>
-
-        {!details ? (
+        <div className="grid gap-3 lg:grid-cols-[180px_1fr]">
+          <div className="rounded-lg border bg-muted/30 flex items-center justify-center min-h-[140px] p-3 text-center text-xs text-muted-foreground">
+            Asset photo not available.
+          </div>
           <Card>
-            <CardContent className="py-8 text-sm text-muted-foreground">
-              {error ? error : "Could not load this asset."}
+            <CardContent className="p-3">
+              <div className="flex flex-wrap items-center gap-2 mb-2">
+                <p className="font-semibold">{name}</p>
+                <Badge variant="secondary">{assessmentLabel(baseline.state)}</Badge>
+                <span className="text-xs text-muted-foreground">{groupName}</span>
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-1 text-xs">
+                <Spec k="Asset code" v={displayOrNA(row?.pump_code as string)} />
+                <Spec k="Category" v={displayAssetCategory(row?.asset_category as string)} />
+                <Spec k="Type" v={displayOrNA((row?.machine_type as string) ?? (row?.type as string))} />
+                <Spec k="Model" v={displayOrNA(row?.model as string)} />
+                <Spec
+                  k="Rated power"
+                  v={row?.rated_power_kw != null ? `${fmtDecimal2(Number(row.rated_power_kw))} kW` : "Not recorded"}
+                />
+                <Spec k="Rated RPM" v={row?.rated_rpm != null ? fmtWhole(Number(row.rated_rpm)) : "Not recorded"} />
+                <Spec k="Actual RPM" v="Not verified" />
+                <Spec k="Location" v={displayOrNA(row?.location as string)} />
+                <Spec
+                  k="Installed"
+                  v={row?.install_date ? formatDate(String(row.install_date)) : "Not recorded"}
+                />
+                <Spec k="Criticality" v={displayOrNA(row?.criticality_band as string)} />
+              </div>
+              {!specsComplete ? (
+                <p className="text-[11px] text-muted-foreground mt-2">
+                  Commissioning incomplete: model, rated power or rated speed not recorded.
+                </p>
+              ) : null}
             </CardContent>
           </Card>
-        ) : (
-          <>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-lg">{details.name}</CardTitle>
-                <CardDescription>
-                  {tenantName} · {groupName ?? LABELS.assetGroup} ·{" "}
-                  {displayAssetCategory(details.assetCategory ?? details.machineType)}
-                  {details.pumpCode ? ` · ${details.pumpCode}` : ""}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex flex-wrap gap-2 text-sm">
-                <Badge variant="secondary">
-                  {mechanicalConditionLabel(mechanicalConditionForPilot(trend.filter((t) => t.valid).length))}
-                </Badge>
-                <Badge variant="outline">Operating state: Unknown</Badge>
-              </CardContent>
-            </Card>
+        </div>
 
-            <LiveConditionKpis
-              telemetry={telemetry}
-              rawQuality={latestCapture?.recordQuality ?? null}
-              location={details.location}
-              model={details.model}
-              pumpName={details.name}
-              pumpCode={details.pumpCode}
-              tenantName={tenantName}
-            />
-
+        <Card>
+          <CardContent className="p-3 space-y-3">
+            <p className="text-sm font-semibold">Condition monitoring</p>
+            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
+              <Metric
+                k="RMS accel."
+                v={vibOk ? formatAccel(telemetry?.vibrationRmsG, unit) : "Not available"}
+              />
+              <Metric k="Peak accel." v={vibOk ? formatAccel(telemetry?.peakG, unit) : "Not available"} />
+              <Metric k="Temperature" v={formatTemperatureC(null)} />
+              <Metric
+                k="Battery"
+                v={
+                  telemetry?.batteryValid === false || telemetry?.batteryPct == null
+                    ? "Not available"
+                    : `${Math.round(telemetry.batteryPct)}%`
+                }
+              />
+              <Metric
+                k="RF"
+                v={telemetry?.rfRssiDbm != null ? `${Math.round(telemetry.rfRssiDbm)} dBm` : "Not available"}
+              />
+              <Metric k="Freshness" v={freshnessLabel(freshness)} />
+              <Metric
+                k="Last received"
+                v={telemetry?.capturedAt ? formatRelativeAge(telemetry.capturedAt) : "Awaiting"}
+              />
+            </div>
             <TelemetryTrendChart
               data={trend}
               range={trendRange}
               onRangeChange={setTrendRange}
-              emptyMessage={
-                telemetryError
-                  ? telemetryError
-                  : "No valid module_telemetry in this range for this asset."
-              }
+              title="RMS / peak acceleration (received time)"
             />
+          </CardContent>
+        </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Condition observations</CardTitle>
-                <CardDescription>
-                  Deterministic rules from authorized measurements. Not validated AI fault detection.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {engineeringObservations({
-                  telemetry,
-                  freshness: freshnessFromReceivedAt(telemetry?.capturedAt),
-                  history: trend,
-                  lastRaw: latestCapture ?? null,
-                  validCount: trend.filter((t) => t.valid).length,
-                }).map((o) => (
-                  <p key={o.id} className="text-sm rounded-md border px-3 py-2">
-                    {o.text}
-                  </p>
-                ))}
-                <p className="text-xs text-muted-foreground">
-                  Confirm rated speed, actual RPM, VFD settings and reported operating noise before
-                  interpreting vibration changes. Equipment operating state is not verified.
-                </p>
-              </CardContent>
-            </Card>
+        <Card>
+          <CardContent className="p-3 space-y-2 text-sm">
+            <p className="font-semibold">Condition assessment</p>
+            <p className="text-xs">
+              Status: {assessmentLabel(baseline.state)} · {baseline.progressLabel}
+            </p>
+            <p className="text-xs">{regimeNote ?? "Insufficient valid points to compare vibration regimes."}</p>
+            <p className="text-xs text-muted-foreground">
+              Confirm operating conditions before interpreting regime changes. Operating state is not verified.
+              This is a deterministic assessment, not AI fault detection.
+            </p>
+            {latestCapture ? (
+              <div className="flex flex-wrap items-center gap-3 text-xs border-t pt-2">
+                <span>
+                  Latest capture seq {latestCapture.sequenceNo ?? "—"} ·{" "}
+                  {completenessLabel(
+                    completenessFromCapture({
+                      quality: latestCapture.recordQuality,
+                      received: latestCapture.receivedChunks,
+                      expected: latestCapture.expectedChunks,
+                    })
+                  )}
+                </span>
+                <span>{formatDubaiDateTime(latestCapture.capturedAt)}</span>
+                <Button
+                  size="sm"
+                  className="h-7"
+                  onClick={() => {
+                    if (latestCapture.id) setWindowId(latestCapture.id);
+                    navigate(`/analytics?pump_id=${encodeURIComponent(pumpId)}`);
+                  }}
+                >
+                  View Deep Analysis
+                </Button>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
 
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">Latest diagnostic capture</CardTitle>
-                <CardDescription>
-                  Metadata only — time waveform and FFT are on Deep Analysis. RAW JSON is not
-                  downloaded here.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex flex-wrap items-center gap-4 text-sm">
-                {latestCapture ? (
-                  <>
-                    <span>Seq {latestCapture.sequenceNo ?? "Not available"}</span>
-                    <span>
-                      Received {formatDubaiDateTime(latestCapture.capturedAt)} (cloud receipt)
-                    </span>
-                    <span>Fs {latestCapture.sampleRateHz ?? "—"} Hz</span>
-                    <span>N {latestCapture.sampleCount ?? "—"}</span>
-                    <span>
-                      {latestCapture.burstMs != null
-                        ? `${latestCapture.burstMs} ms`
-                        : "Duration not available"}
-                    </span>
-                    <span>
-                      {completenessLabel(
-                        completenessFromCapture({
-                          quality: latestCapture.recordQuality,
-                          received: latestCapture.receivedChunks,
-                          expected: latestCapture.expectedChunks,
-                        })
-                      )}{" "}
-                      ({latestCapture.receivedChunks ?? "—"}/{latestCapture.expectedChunks ?? "—"})
-                    </span>
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        navigate(`/analytics?pump_id=${encodeURIComponent(pumpId)}`)
-                      }
-                    >
-                      Open Deep Analysis
-                    </Button>
-                  </>
-                ) : (
-                  <p className="text-muted-foreground">No diagnostic captures for this asset.</p>
-                )}
-              </CardContent>
-            </Card>
-
-            <CollapsibleSection
-              title={LABELS.assetSpecifications}
-              description="Commissioning fields from pumps — unknown values are not assumed"
-            >
-              {specKnown ? (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
-                  <Spec label="Manufacturer" value={displayOrNA((pumpRow as PumpRow | null)?.manufacturer)} />
-                  <Spec label="Model" value={displayOrNA(details.model)} />
-                  <Spec label="Category" value={displayAssetCategory(details.assetCategory)} />
-                  <Spec label="Equipment type" value={displayOrNA(details.machineType ?? details.type)} />
-                  <Spec
-                    label="Rated power"
-                    value={details.ratedPowerKw != null ? `${fmtDecimal2(details.ratedPowerKw)} kW` : "Not available"}
-                  />
-                  <Spec
-                    label="Rated RPM"
-                    value={details.ratedRpm != null ? fmtWhole(details.ratedRpm) : "Not available"}
-                  />
-                  <Spec label="Location" value={displayOrNA(details.location)} />
-                  <Spec
-                    label="Install date"
-                    value={details.installDate ? formatDate(details.installDate) : "Not available"}
-                  />
-                  <Spec
-                    label="Last maintenance"
-                    value={details.lastMaintenance ? formatDate(details.lastMaintenance) : "Not available"}
-                  />
-                  <Spec label="Criticality" value={displayOrNA(details.criticalityBand)} />
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">Commissioning information pending.</p>
-              )}
-            </CollapsibleSection>
-
-            <CollapsibleSection
-              title="Sensor and gateway"
-              description="Authorized identifiers only — MAC addresses are not shown"
-            >
-              <HardwareStatus
-                telemetry={telemetry}
-                module={linkedModules[0] ?? null}
-                lastRaw={latestCapture ?? null}
-              />
-              <p className="text-xs text-muted-foreground mt-2">
-                {LABELS.gateway}: {displayOrNA(hubName ?? telemetry?.hubRef)}
-              </p>
-            </CollapsibleSection>
-
-            <CollapsibleSection title="Events" description="Stored alert records for this asset">
-              {pumpAlerts.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No recorded alerts for this asset.</p>
-              ) : (
-                <div className="space-y-2">
-                  {pumpAlerts.map((alert) => (
-                    <div key={alert.id} className="flex justify-between gap-3 rounded-md border p-3 text-sm">
-                      <div>
-                        <p className="font-medium">{alert.message}</p>
-                        <p className="text-xs text-muted-foreground">{formatDateTime(alert.timestamp)}</p>
-                      </div>
-                      <span className="text-xs uppercase">{alert.severity}</span>
-                    </div>
+        <Card>
+          <CardContent className="p-3 space-y-3">
+            <p className="text-sm font-semibold">Monitoring devices</p>
+            <p className="text-[10px] text-muted-foreground">
+              {BRAND.components.sense} and {BRAND.components.gateway}. Heartbeat, queue and Wi‑Fi fields are not
+              monitored in this release.
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="text-left text-muted-foreground">
+                  <tr>
+                    <th className="py-1">Sensor</th>
+                    <th className="py-1">Code</th>
+                    <th className="py-1">MAC</th>
+                    <th className="py-1">Battery</th>
+                    <th className="py-1">RF</th>
+                    <th className="py-1">Last summary</th>
+                    <th className="py-1">Last capture</th>
+                    <th className="py-1">Heartbeat</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(modules.length ? modules : sensorsOnAsset.map((s) => ({
+                    id: s.id,
+                    name: s.name,
+                    hub_id: s.hubId,
+                    pump_id: s.pumpId,
+                    module_code: s.moduleCode,
+                    hardware_mac: null,
+                  }))).map((m) => (
+                    <tr key={m.id} className="border-t">
+                      <td className="py-1.5">{m.name ?? "Sensor"}</td>
+                      <td className="py-1.5 font-mono">{m.module_code ?? "—"}</td>
+                      <td className="py-1.5 font-mono">{maskHardwareId(m.hardware_mac ?? telemetry?.moduleMac, revealHw)}</td>
+                      <td className="py-1.5">
+                        {telemetry?.batteryPct != null && telemetry.batteryValid !== false
+                          ? `${Math.round(telemetry.batteryPct)}% / ${telemetry.batteryV != null ? telemetry.batteryV.toFixed(3) + " V" : "—"}`
+                          : "Not available"}
+                      </td>
+                      <td className="py-1.5">
+                        {telemetry?.rfRssiDbm != null ? `${Math.round(telemetry.rfRssiDbm)} dBm` : "Not available"}
+                      </td>
+                      <td className="py-1.5">{telemetry?.capturedAt ? formatRelativeAge(telemetry.capturedAt) : "—"}</td>
+                      <td className="py-1.5">{latestCapture?.capturedAt ? formatRelativeAge(latestCapture.capturedAt) : "—"}</td>
+                      <td className="py-1.5">Not monitored</td>
+                    </tr>
                   ))}
-                </div>
-              )}
-            </CollapsibleSection>
+                </tbody>
+              </table>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="text-left text-muted-foreground">
+                  <tr>
+                    <th className="py-1">Gateway</th>
+                    <th className="py-1">Code</th>
+                    <th className="py-1">Sensors</th>
+                    <th className="py-1">Connectivity</th>
+                    <th className="py-1">Heartbeat</th>
+                    <th className="py-1">Last forwarded summary</th>
+                    <th className="py-1">Wi‑Fi / queue / uptime</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(hubs.length ? hubs : [{ id: telemetry?.hubId ?? "gw", name: "Gateway", hub_code: telemetry?.hubRef }]).map(
+                    (h) => (
+                      <tr key={h.id} className="border-t">
+                        <td className="py-1.5">{h.name ?? "SENTINEL Gateway"}</td>
+                        <td className="py-1.5 font-mono">{h.hub_code ?? telemetry?.hubRef ?? "—"}</td>
+                        <td className="py-1.5">{modules.length || sensorsOnAsset.length || 1}</td>
+                        <td className="py-1.5">Not monitored</td>
+                        <td className="py-1.5">Not monitored</td>
+                        <td className="py-1.5">{telemetry?.capturedAt ? formatRelativeAge(telemetry.capturedAt) : "—"}</td>
+                        <td className="py-1.5">Not available</td>
+                      </tr>
+                    )
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
 
-            <CollapsibleSection
-              title="Maintenance history"
-              description="Shown only when authorized records exist"
-            >
-              <p className="text-sm text-muted-foreground">
-                Maintenance task history is not loaded on this page. Client access may be restricted
-                by RLS. No additional grants are requested.
-              </p>
-            </CollapsibleSection>
+        <CollapsibleSection title="Maintenance history" defaultOpen={false}>
+          <p className="text-sm text-muted-foreground">{maintNote}</p>
+        </CollapsibleSection>
 
-            {role === "admin" ? <PumpForm key={pumpId} defaultPumpId={pumpId} /> : null}
-          </>
-        )}
+        {role === "admin" && pumpId ? <PumpForm key={pumpId} defaultPumpId={pumpId} /> : null}
       </div>
     </div>
   );
 }
 
-function Spec({ label, value }: { label: string; value: string }) {
+function Spec({ k, v }: { k: string; v: string }) {
   return (
     <div>
-      <p className="text-[11px] text-muted-foreground">{label}</p>
-      <p className="font-medium">{value}</p>
+      <span className="text-muted-foreground">{k}: </span>
+      <span className="font-medium">{v}</span>
     </div>
   );
+}
+
+function Metric({ k, v }: { k: string; v: string }) {
+  return (
+    <div className="rounded-md border px-2 py-1.5">
+      <p className="text-[10px] text-muted-foreground">{k}</p>
+      <p className="font-medium">{v}</p>
+    </div>
+  );
+}
+
+function avg(xs: number[]): number {
+  if (!xs.length) return 0;
+  return xs.reduce((a, b) => a + b, 0) / xs.length;
 }

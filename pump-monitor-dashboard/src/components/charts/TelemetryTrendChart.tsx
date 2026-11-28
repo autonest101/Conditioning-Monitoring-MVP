@@ -4,6 +4,8 @@ import { Button } from "../ui/button";
 import type { TelemetryRangeKey, TelemetryTrendPoint } from "../../types/telemetry";
 import { cn } from "../../lib/utils";
 import { formatDubaiDateTime } from "../../lib/datetime";
+import { useAccelUnit } from "../../context/AccelUnitContext";
+import { accelUnitLabel, formatAccel, gToDisplay } from "../../lib/units";
 
 const RANGES: TelemetryRangeKey[] = ["1H", "24H", "7D", "30D", "ALL"];
 
@@ -20,8 +22,9 @@ export function TelemetryTrendChart({
   range,
   onRangeChange,
   title = "Historical vibration trend",
-  emptyMessage = "No valid module_telemetry in this range.",
+  emptyMessage = "No valid summaries in this range.",
 }: TelemetryTrendChartProps) {
+  const { unit } = useAccelUnit();
   const useSequence = data.some((d) => !d.capturedAt) && data.every((d) => d.sequenceNo != null);
   const formatted = data.map((d) => ({
     t: d.capturedAt,
@@ -31,8 +34,8 @@ export function TelemetryTrendChart({
       : d.capturedAt
         ? formatDubaiDateTime(d.capturedAt)
         : String(d.sequenceNo ?? ""),
-    rms: d.valid ? d.rmsG : null,
-    peak: d.valid ? d.peakG : null,
+    rms: d.valid ? gToDisplay(d.rmsG, unit) : null,
+    peak: d.valid ? gToDisplay(d.peakG, unit) : null,
   }));
 
   return (
@@ -41,8 +44,8 @@ export function TelemetryTrendChart({
         <div>
           <CardTitle className="text-base font-medium">{title}</CardTitle>
           <p className="text-[11px] text-muted-foreground mt-1">
-            Valid vibration_rms_g / peak_g only (sensor_status bit 1). Invalid zeros omitted.
-            {useSequence ? " Axis: sequence_no." : " Received time (Asia/Dubai)."}
+            Acceleration RMS/peak ({accelUnitLabel(unit)}). Invalid zeros omitted.
+            {useSequence ? " Axis: sequence." : " Received time."}
           </p>
         </div>
         <div className="flex gap-1">
@@ -61,7 +64,7 @@ export function TelemetryTrendChart({
         </div>
       </CardHeader>
       <CardContent>
-        <div className="h-[260px]">
+        <div className="h-[200px]">
           {formatted.filter((d) => d.rms != null || d.peak != null).length === 0 ? (
             <p className="text-sm text-muted-foreground py-16 text-center">{emptyMessage}</p>
           ) : (
@@ -84,13 +87,13 @@ export function TelemetryTrendChart({
                     return [rec, seq].filter(Boolean).join(" · ");
                   }}
                   formatter={(value, name) => [
-                    value == null ? "—" : `${Number(value).toFixed(4)} g`,
+                    value == null ? "—" : formatAccel((unit === "mg" ? Number(value) / 1000 : Number(value)), unit),
                     name === "rms" ? "RMS" : "Peak",
                   ]}
                 />
                 <Legend />
-                <Line type="monotone" dataKey="rms" name="rms" stroke="hsl(var(--primary))" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="peak" name="peak" stroke="#f97316" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />
+                <Line type="linear" dataKey="rms" name="RMS" stroke="hsl(var(--primary))" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />
+                <Line type="linear" dataKey="peak" name="Peak" stroke="#f97316" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />
               </LineChart>
             </ResponsiveContainer>
           )}

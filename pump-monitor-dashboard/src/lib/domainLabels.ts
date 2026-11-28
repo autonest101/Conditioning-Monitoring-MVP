@@ -17,7 +17,9 @@ export const LABELS = {
   timeWaveform: "Time waveform",
   frequencySpectrum: "Frequency spectrum (FFT)",
   dataConnectivity: "Data connectivity",
-  alertsAndEvents: "Alerts & Events",
+  alertsAndEvents: "Alerts",
+  notRecorded: "Not recorded",
+  notVerified: "Not verified",
 } as const;
 
 export const ASSET_CATEGORY_OPTIONS = [
@@ -33,12 +35,12 @@ export const ASSET_CATEGORY_OPTIONS = [
 
 export function displayAssetCategory(raw: string | null | undefined): string {
   const v = (raw ?? "").trim();
-  if (!v) return "Not available";
+  if (!v) return "Not recorded";
   return v;
 }
 
 export function displayOrNA(raw: string | number | null | undefined): string {
-  if (raw == null) return "Not available";
+  if (raw == null) return "Not recorded";
   const s = String(raw).trim();
-  return s.length ? s : "Not available";
+  return s.length ? s : "Not recorded";
 }

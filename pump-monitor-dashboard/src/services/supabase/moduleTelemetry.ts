@@ -3,7 +3,7 @@ import { applyTenantFilter } from "../../lib/tenant";
 import {
   telemetryRangeMs,
 } from "../../lib/telemetryStatus";
-import { isValidVibrationSummary } from "../../utils/signalProcessing";
+import { isValidVibrationSummary, isWaveformFlagValid } from "../../utils/signalProcessing";
 import type {
   ModuleTelemetry,
   TelemetryRangeKey,
@@ -89,6 +89,7 @@ type TelemetryQuery = {
   gte: (column: string, value: string) => TelemetryQuery;
   order: (column: string, opts: { ascending: boolean }) => TelemetryQuery;
   limit: (n: number) => TelemetryQuery;
+  range: (from: number, to: number) => TelemetryQuery;
   maybeSingle: () => Promise<FilterResult>;
 } & Promise<FilterResult>;
 
@@ -185,5 +186,85 @@ export async function getLatestTelemetryForPumps(
     return { data: map, error: null };
   } catch (e) {
     return { data: map, error: e instanceof Error ? e.message : "Failed to load fleet telemetry." };
+  }
+}
+
+export async function countSummaryTelemetry(opts: {
+  sinceIso: string;
+  pumpIds?: string[];
+}): Promise<{ total: number; valid: number; invalid: number; error: string | null }> {
+  try {
+    const client = requireClient();
+    let total = 0;
+    let valid = 0;
+    let from = 0;
+    const page = 1000;
+    for (let i = 0; i < 50; i++) {
+      let q = asTelemetryQuery(
+        applyTenantFilter(
+          client.from("module_telemetry").select("id,sensor_status,pump_id").gte("captured_at", opts.sinceIso)
+        )
+      );
+      if (opts.pumpIds && opts.pumpIds.length > 0) q = q.in("pump_id", opts.pumpIds);
+      const { data, error } = await q.range(from, from + page - 1);
+      if (error) return { total: 0, valid: 0, invalid: 0, error: error.message };
+      const rows = (data ?? []) as { sensor_status?: number | null }[];
+      total += rows.length;
+      for (const r of rows) {
+        if (isWaveformFlagValid(r.sensor_status)) valid += 1;
+      }
+      if (rows.length < page) break;
+      from += page;
+    }
+    return { total, valid, invalid: total - valid, error: null };
+  } catch (e) {
+    return {
+      total: 0,
+      valid: 0,
+      invalid: 0,
+      error: e instanceof Error ? e.message : "Failed to count measurements.",
+    };
+  }
+}
+
+export async function countValidSummariesForPump(
+  pumpId: string
+): Promise<{ valid: number; firstAt: string | null; lastAt: string | null; error: string | null }> {
+  try {
+    const client = requireClient();
+    let valid = 0;
+    let firstAt: string | null = null;
+    let lastAt: string | null = null;
+    let from = 0;
+    const page = 1000;
+    for (let i = 0; i < 20; i++) {
+      const { data, error } = await asTelemetryQuery(
+        applyTenantFilter(
+          client
+            .from("module_telemetry")
+            .select("sensor_status,captured_at")
+            .eq("pump_id", pumpId)
+            .order("captured_at", { ascending: true })
+        )
+      ).range(from, from + page - 1);
+      if (error) return { valid: 0, firstAt: null, lastAt: null, error: error.message };
+      const rows = (data ?? []) as { sensor_status?: number | null; captured_at?: string }[];
+      for (const r of rows) {
+        if (!isWaveformFlagValid(r.sensor_status)) continue;
+        valid += 1;
+        if (!firstAt) firstAt = r.captured_at ?? null;
+        lastAt = r.captured_at ?? lastAt;
+      }
+      if (rows.length < page) break;
+      from += page;
+    }
+    return { valid, firstAt, lastAt, error: null };
+  } catch (e) {
+    return {
+      valid: 0,
+      firstAt: null,
+      lastAt: null,
+      error: e instanceof Error ? e.message : "Failed to count valid summaries.",
+    };
   }
 }

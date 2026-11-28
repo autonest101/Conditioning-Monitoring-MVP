@@ -51,8 +51,16 @@ export function SignalQualityCard({ window, waveform, eligibility }: SignalQuali
           <p className="text-[11px] text-muted-foreground">Duration</p>
           <p className="font-medium">{duration}</p>
         </div>
+        <div>
+          <p className="text-[11px] text-muted-foreground">Waveform validity</p>
+          <p className="font-medium">{eligibility.eligible ? "Eligible" : "Not eligible"}</p>
+        </div>
+        <div>
+          <p className="text-[11px] text-muted-foreground">Clipping</p>
+          <p className="font-medium">Not measured</p>
+        </div>
         <div className="col-span-2 text-xs text-muted-foreground border-t pt-2">
-          FFT: {eligibility.eligible ? "Available (experimental)" : "Unavailable"} — {eligibility.reason}
+          FULL means all expected samples arrived — not a calibration or fault conclusion. {eligibility.reason}
         </div>
       </CardContent>
     </Card>

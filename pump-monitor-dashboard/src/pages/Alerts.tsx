@@ -342,27 +342,30 @@ export function Alerts() {
   };
 
   const alertStats = {
-    total: alerts.length,
-    critical: alerts.filter((a) => (a.severity ?? "").toUpperCase() === "CRITICAL").length,
-    open: alerts.filter((a) => (a.status ?? "").toUpperCase() === "OPEN").length,
+    total: filteredAlerts.length,
+    critical: filteredAlerts.filter((a) => (a.severity ?? "").toUpperCase() === "CRITICAL").length,
+    open: filteredAlerts.filter((a) => (a.status ?? "").toUpperCase() === "OPEN").length,
   };
 
   return (
     <div className="min-h-screen">
       <Header
-        title={LABELS.alertsAndEvents}
-        subtitle="Stored exception records — automated condition alerting is not commissioned"
+        title="Alerts"
+        subtitle="Monitor asset condition alerts and operational exceptions"
       />
 
-      <div className="p-6 space-y-6">
-        <div className="grid gap-4 md:grid-cols-3">
+      <div className="p-4 space-y-3">
+        <p className="text-xs text-muted-foreground">
+          Automated condition alerting is not yet active for this pilot.
+        </p>
+        <div className="grid gap-2 md:grid-cols-3">
           <Card>
-            <CardContent className="p-6">
+            <CardContent className="p-3">
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground">Recorded alerts</p>
                   <p className="text-3xl font-bold">{alertStats.total}</p>
-                  <p className="text-[10px] text-muted-foreground mt-1">All authorized records</p>
+                  <p className="text-[10px] text-muted-foreground mt-1">Matching current filters</p>
                 </div>
                 <div className="rounded-lg bg-primary/10 p-3">
                   <AlertTriangle className="h-5 w-5 text-primary" />
@@ -371,7 +374,7 @@ export function Alerts() {
             </CardContent>
           </Card>
           <Card>
-            <CardContent className="p-6">
+            <CardContent className="p-3">
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground">Critical alerts</p>
@@ -386,7 +389,7 @@ export function Alerts() {
             </CardContent>
           </Card>
           <Card>
-            <CardContent className="p-6">
+            <CardContent className="p-3">
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground">Open alerts</p>

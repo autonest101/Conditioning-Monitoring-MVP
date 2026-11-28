@@ -177,7 +177,7 @@ export function Login() {
           </CardTitle>
           <CardDescription className="text-slate-300/90">
             Industrial Asset Intelligence Platform
-            <span className="block mt-1 text-slate-400">by AUTONEST · Pilot V1.0</span>
+            <span className="block mt-1 text-slate-400">by AUTONEST · Pilot V1.1</span>
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">

@@ -100,7 +100,7 @@ export function engineeringObservations(opts: {
     out.push({
       id: "baseline-enough",
       severity: "info",
-      text: "Sufficient valid summaries for a first operating envelope. Condition still Baseline Learning until models are validated.",
+      text: "288-sample collection target reached. This is not a validated baseline until engineering review is recorded.",
     });
   }
 

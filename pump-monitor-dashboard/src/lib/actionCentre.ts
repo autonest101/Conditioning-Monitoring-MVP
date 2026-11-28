@@ -83,7 +83,9 @@ export function buildActionItems(opts: {
       assetName,
       assetId,
       category: "Baseline",
-      finding: "Baseline collection pending.",
+      finding: opts.baseline.countReady
+        ? "Collection target reached; baseline is not validated."
+        : "Baseline collection pending.",
       action: "Continue representative data collection and complete engineering review.",
       evidence: opts.baseline.progressLabel,
     });

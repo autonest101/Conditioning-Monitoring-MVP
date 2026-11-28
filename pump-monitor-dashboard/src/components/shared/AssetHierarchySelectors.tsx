@@ -38,13 +38,14 @@ export function AssetHierarchySelectors({
     setSensorId,
     setWindowId,
     loading,
+    hasMultipleGroups,
   } = useAssetSelection();
 
   const w = compact ? "w-[200px]" : "w-[240px]";
 
   return (
     <div className="flex flex-wrap items-end gap-2">
-      {fleets.length > 1 || showAllGroups ? (
+      {hasMultipleGroups || showAllGroups ? (
         <Field label={LABELS.assetGroup}>
           <Select
             value={showAllGroups && !selection.fleetId ? ALL : selection.fleetId || undefined}

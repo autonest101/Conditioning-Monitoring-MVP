@@ -30,14 +30,14 @@ export function gToDisplay(g: number | null | undefined, unit: AccelUnit): numbe
 export function formatAccel(g: number | null | undefined, unit: AccelUnit = "mg"): string {
   const n = gToDisplay(g, unit);
   if (n == null) return "Not available";
-  if (unit === "mg") return `${n.toFixed(2)} mg`;
+  if (unit === "mg") return `${n.toFixed(3)} mg`;
   return `${n.toFixed(5)} g`;
 }
 
 export function formatAccelShort(g: number | null | undefined, unit: AccelUnit = "mg"): string {
   const n = gToDisplay(g, unit);
   if (n == null) return "—";
-  if (unit === "mg") return n.toFixed(2);
+  if (unit === "mg") return n.toFixed(3);
   return n.toFixed(5);
 }
 

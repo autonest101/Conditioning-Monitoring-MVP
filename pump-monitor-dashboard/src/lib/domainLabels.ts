@@ -33,10 +33,18 @@ export const ASSET_CATEGORY_OPTIONS = [
   "Other rotating equipment",
 ] as const;
 
-export function displayAssetCategory(raw: string | null | undefined): string {
+export function formatMachineType(raw: string | null | undefined): string {
   const v = (raw ?? "").trim();
   if (!v) return "Not recorded";
-  return v;
+  return v
+    .replace(/[_-]+/g, " ")
+    .split(/\s+/)
+    .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w))
+    .join(" ");
+}
+
+export function displayAssetCategory(raw: string | null | undefined): string {
+  return formatMachineType(raw);
 }
 
 export function displayOrNA(raw: string | number | null | undefined): string {

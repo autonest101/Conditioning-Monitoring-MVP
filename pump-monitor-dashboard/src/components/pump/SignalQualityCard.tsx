@@ -6,9 +6,15 @@ type SignalQualityCardProps = {
   window: SignalWindowMeta | null;
   waveform: RawWaveform | null;
   eligibility: FftEligibility;
+  staticGravityG?: number | null;
 };
 
-export function SignalQualityCard({ window, waveform, eligibility }: SignalQualityCardProps) {
+export function SignalQualityCard({
+  window,
+  waveform,
+  eligibility,
+  staticGravityG,
+}: SignalQualityCardProps) {
   const q = waveform?.recordQuality ?? window?.recordQuality ?? "UNKNOWN";
   const recv = waveform?.receivedChunks ?? window?.receivedChunks;
   const exp = waveform?.expectedChunks ?? window?.expectedChunks;
@@ -59,6 +65,12 @@ export function SignalQualityCard({ window, waveform, eligibility }: SignalQuali
           <p className="text-[11px] text-muted-foreground">Clipping</p>
           <p className="font-medium">Not measured</p>
         </div>
+        {staticGravityG != null && Number.isFinite(staticGravityG) ? (
+          <div>
+            <p className="text-[11px] text-muted-foreground">Static |g|</p>
+            <p className="font-medium">{staticGravityG.toFixed(3)} g</p>
+          </div>
+        ) : null}
         <div className="col-span-2 text-xs text-muted-foreground border-t pt-2">
           FULL means all expected samples arrived — not a calibration or fault conclusion. {eligibility.reason}
         </div>

@@ -4,6 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import type { RawWaveform } from "../../types/telemetry";
+import { useAccelUnit } from "../../context/AccelUnitContext";
+import { accelUnitLabel, formatAccel, gToDisplay } from "../../lib/units";
 
 type AxisKey = "x" | "y" | "z" | "mag";
 
@@ -15,6 +17,7 @@ type RawWaveformChartProps = {
 };
 
 export function RawWaveformChart({ waveform, loading, error, compact }: RawWaveformChartProps) {
+  const { unit } = useAccelUnit();
   const [show, setShow] = useState<Record<AxisKey, boolean>>({
     x: true,
     y: true,
@@ -29,9 +32,15 @@ export function RawWaveformChart({ waveform, loading, error, compact }: RawWavef
           s.x != null && s.y != null && s.z != null
             ? Math.hypot(s.x, s.y, s.z)
             : null;
-        return { t: s.timeMs, x: s.x, y: s.y, z: s.z, mag };
+        return {
+          t: s.timeMs,
+          x: gToDisplay(s.x, unit),
+          y: gToDisplay(s.y, unit),
+          z: gToDisplay(s.z, unit),
+          mag: mag == null ? null : gToDisplay(mag, unit),
+        };
       }),
-    [waveform]
+    [waveform, unit]
   );
 
   const durationSec =
@@ -48,7 +57,7 @@ export function RawWaveformChart({ waveform, loading, error, compact }: RawWavef
           <div>
             <CardTitle className="text-base font-medium">Time waveform</CardTitle>
             <p className="text-[11px] text-muted-foreground mt-1">
-              Mean-removed acceleration (g) · time in ms · gaps are missing samples (not interpolated)
+              Mean-removed acceleration ({accelUnitLabel(unit)}) · time in ms · gaps are missing samples (not interpolated)
             </p>
           </div>
           <div className="flex gap-1">
@@ -116,7 +125,9 @@ export function RawWaveformChart({ waveform, loading, error, compact }: RawWavef
                     color: "hsl(var(--popover-foreground))",
                   }}
                   formatter={(value, name) => [
-                    value == null ? "gap" : `${Number(value).toFixed(4)} g`,
+                    value == null
+                      ? "gap"
+                      : formatAccel(unit === "mg" ? Number(value) / 1000 : Number(value), unit),
                     String(name).toUpperCase(),
                   ]}
                   labelFormatter={(l) => `${l} ms`}

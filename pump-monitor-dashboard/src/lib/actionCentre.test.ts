@@ -43,6 +43,16 @@ describe("baselineReadiness", () => {
     expect(r.countReady).toBe(true);
     expect(r.state).toBe("BASELINE_LEARNING");
     expect(r.approved).toBe(false);
+    const items = buildActionItems({
+      assetId: "a1",
+      assetName: "Pump",
+      freshness: "RECENTLY_REPORTING",
+      specsComplete: true,
+      baseline: r,
+    });
+    expect(items.find((i) => i.category === "Baseline")?.finding).toMatch(
+      /not validated/i
+    );
   });
 
   it("uses not assessed when no valid measurements", () => {

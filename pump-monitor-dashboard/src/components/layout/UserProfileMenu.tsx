@@ -31,6 +31,7 @@ export function UserProfileMenu() {
         className="gap-2"
         aria-haspopup="menu"
         aria-expanded={open}
+        title={label}
         onClick={() => setOpen((v) => !v)}
       >
         <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/15 text-[11px] font-semibold">
@@ -42,9 +43,10 @@ export function UserProfileMenu() {
       {open ? (
         <div
           role="menu"
-          className="absolute right-0 mt-1 w-56 rounded-lg border bg-popover p-2 text-sm shadow-md z-50"
+          className="absolute right-0 mt-1 w-64 rounded-lg border bg-popover p-2 text-sm shadow-md z-50"
         >
-          <p className="px-2 py-1 text-xs text-muted-foreground truncate">{user?.email ?? label}</p>
+          <p className="px-2 py-1 font-medium break-words">{label}</p>
+          <p className="px-2 pb-1 text-xs text-muted-foreground break-all">{user?.email ?? ""}</p>
           <p className="px-2 pb-2 text-[10px] uppercase tracking-wide text-muted-foreground">
             {role === "admin" ? "Administrator" : "Client"}
           </p>

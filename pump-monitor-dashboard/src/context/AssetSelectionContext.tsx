@@ -53,6 +53,7 @@ type Ctx = {
   loading: boolean;
   assetsInFleet: AssetOption[];
   sensorsOnAsset: SensorOption[];
+  hasMultipleGroups: boolean;
 };
 
 const C = createContext<Ctx | null>(null);
@@ -195,6 +196,11 @@ export function AssetSelectionProvider({ children }: { children: ReactNode }) {
     return assets.filter((a) => a.fleetId === fleetId);
   }, [assets, fleetId, fleets.length]);
 
+  const hasMultipleGroups = useMemo(() => {
+    const ids = new Set(assets.map((a) => a.fleetId).filter((id): id is string => Boolean(id)));
+    return fleets.length > 1 || ids.size > 1;
+  }, [assets, fleets.length]);
+
   const sensorsOnAsset = useMemo(() => {
     if (!assetId) return sensors;
     const linked = sensors.filter((s) => s.pumpId === assetId);
@@ -291,6 +297,7 @@ export function AssetSelectionProvider({ children }: { children: ReactNode }) {
       loading,
       assetsInFleet,
       sensorsOnAsset,
+      hasMultipleGroups,
     }),
     [
       fleets,
@@ -308,6 +315,7 @@ export function AssetSelectionProvider({ children }: { children: ReactNode }) {
       loading,
       assetsInFleet,
       sensorsOnAsset,
+      hasMultipleGroups,
     ]
   );
 

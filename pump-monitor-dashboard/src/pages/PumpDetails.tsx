@@ -23,8 +23,9 @@ import type { ModuleTelemetry, TelemetryRangeKey, TelemetryTrendPoint } from "..
 import { freshnessFromReceivedAt, freshnessLabel, formatRelativeAge, telemetryRangeMs } from "../lib/telemetryStatus";
 import { TelemetryTrendChart } from "../components/charts/TelemetryTrendChart";
 import { CollapsibleSection } from "../components/ui/collapsible-section";
-import { displayAssetCategory, displayOrNA } from "../lib/domainLabels";
+import { displayAssetCategory, displayOrNA, formatMachineType } from "../lib/domainLabels";
 import { completenessFromCapture, completenessLabel } from "../lib/mechanicalCondition";
+import { pickDefaultWindow } from "../services/supabase/rawWaveforms";
 import { formatDubaiDateTime } from "../lib/datetime";
 import { AssetHierarchySelectors } from "../components/shared/AssetHierarchySelectors";
 import { useAssetSelection } from "../context/AssetSelectionContext";
@@ -76,7 +77,8 @@ export function PumpDetails() {
   const [firstValid, setFirstValid] = useState<string | null>(null);
   const [maintNote, setMaintNote] = useState<string>("No maintenance records available for this asset.");
 
-  const latestCapture = windows[0] ?? null;
+  const latestReceived = windows[0] ?? null;
+  const latestFftEligible = pickDefaultWindow(windows);
   const groupName =
     fleets.find((f) => f.id === (row?.fleet_id as string))?.name ??
     fleets.find((f) => f.id === selection.fleetId)?.name;
@@ -256,7 +258,10 @@ export function PumpDetails() {
               <div className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-1 text-xs">
                 <Spec k="Asset code" v={displayOrNA(row?.pump_code as string)} />
                 <Spec k="Category" v={displayAssetCategory(row?.asset_category as string)} />
-                <Spec k="Type" v={displayOrNA((row?.machine_type as string) ?? (row?.type as string))} />
+                <Spec
+                  k="Type"
+                  v={formatMachineType((row?.machine_type as string) ?? (row?.type as string))}
+                />
                 <Spec k="Model" v={displayOrNA(row?.model as string)} />
                 <Spec
                   k="Rated power"
@@ -321,31 +326,38 @@ export function PumpDetails() {
           <CardContent className="p-3 space-y-2 text-sm">
             <p className="font-semibold">Condition assessment</p>
             <p className="text-xs">
-              Status: {assessmentLabel(baseline.state)} · {baseline.progressLabel}
+              Status: {assessmentLabel(baseline.state)} · {baseline.progressLabel}. The 288-sample
+              figure is a collection target, not a validated baseline.
             </p>
             <p className="text-xs">{regimeNote ?? "Insufficient valid points to compare vibration regimes."}</p>
             <p className="text-xs text-muted-foreground">
               Confirm operating conditions before interpreting regime changes. Operating state is not verified.
               This is a deterministic assessment, not AI fault detection.
             </p>
-            {latestCapture ? (
+            {latestReceived || latestFftEligible ? (
               <div className="flex flex-wrap items-center gap-3 text-xs border-t pt-2">
                 <span>
-                  Latest capture seq {latestCapture.sequenceNo ?? "—"} ·{" "}
-                  {completenessLabel(
-                    completenessFromCapture({
-                      quality: latestCapture.recordQuality,
-                      received: latestCapture.receivedChunks,
-                      expected: latestCapture.expectedChunks,
-                    })
-                  )}
+                  Latest received seq {latestReceived?.sequenceNo ?? "—"} ·{" "}
+                  {latestReceived
+                    ? completenessLabel(
+                        completenessFromCapture({
+                          quality: latestReceived.recordQuality,
+                          received: latestReceived.receivedChunks,
+                          expected: latestReceived.expectedChunks,
+                        })
+                      )
+                    : "—"}
                 </span>
-                <span>{formatDubaiDateTime(latestCapture.capturedAt)}</span>
+                <span>
+                  Latest FFT-eligible seq {latestFftEligible?.sequenceNo ?? "none"}
+                </span>
+                <span>{formatDubaiDateTime(latestReceived?.capturedAt)}</span>
                 <Button
                   size="sm"
                   className="h-7"
                   onClick={() => {
-                    if (latestCapture.id) setWindowId(latestCapture.id);
+                    const open = latestFftEligible ?? latestReceived;
+                    if (open?.id) setWindowId(open.id);
                     navigate(`/analytics?pump_id=${encodeURIComponent(pumpId)}`);
                   }}
                 >
@@ -399,7 +411,7 @@ export function PumpDetails() {
                         {telemetry?.rfRssiDbm != null ? `${Math.round(telemetry.rfRssiDbm)} dBm` : "Not available"}
                       </td>
                       <td className="py-1.5">{telemetry?.capturedAt ? formatRelativeAge(telemetry.capturedAt) : "—"}</td>
-                      <td className="py-1.5">{latestCapture?.capturedAt ? formatRelativeAge(latestCapture.capturedAt) : "—"}</td>
+                      <td className="py-1.5">{latestReceived?.capturedAt ? formatRelativeAge(latestReceived.capturedAt) : "—"}</td>
                       <td className="py-1.5">Not monitored</td>
                     </tr>
                   ))}

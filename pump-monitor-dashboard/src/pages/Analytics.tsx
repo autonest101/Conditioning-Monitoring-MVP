@@ -144,9 +144,10 @@ export function Analytics() {
       setWindows(data);
       setSelectedWindowId((current) => {
         if (lockedWindowId && data.some((w) => w.id === lockedWindowId)) return lockedWindowId;
-        if (current && data.some((w) => w.id === current)) return current;
         const def = pickDefaultWindow(data);
-        return def?.id ?? data[0]?.id ?? "";
+        if (def) return def.id;
+        if (current && data.some((w) => w.id === current)) return current;
+        return data[0]?.id ?? "";
       });
     });
     return () => {
@@ -299,8 +300,9 @@ export function Analytics() {
               <SelectContent>
                 {windows.map((w) => (
                   <SelectItem key={w.id} value={w.id}>
-                    seq {w.sequenceNo ?? "—"} · {w.recordQuality} · {w.receivedChunks ?? "—"}/
-                    {w.expectedChunks ?? "—"} · {formatDubaiDateTime(w.capturedAt)}
+                    seq {w.sequenceNo ?? "—"} · {w.recordQuality}
+                    {w.recordQuality === "FULL" ? " · FFT-eligible" : " · received"} ·{" "}
+                    {formatDubaiDateTime(w.capturedAt)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -412,14 +414,19 @@ export function Analytics() {
                     <BarChart
                       data={activeSpec.hz.map((hz, i) => ({
                         hz,
-                        amp: activeSpec.amplitude[i] ?? 0,
+                        amp: unit === "mg" ? (activeSpec.amplitude[i] ?? 0) * 1000 : (activeSpec.amplitude[i] ?? 0),
                       }))}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
                       <XAxis dataKey="hz" tick={{ fontSize: 10 }} tickFormatter={(v) => Number(v).toFixed(0)} />
                       <YAxis tick={{ fontSize: 10 }} />
                       <Tooltip
-                        formatter={(v) => [Number(v ?? 0).toFixed(5), "Amplitude"]}
+                        formatter={(v) => [
+                          unit === "mg"
+                            ? `${Number(v ?? 0).toFixed(3)} mg`
+                            : `${Number(v ?? 0).toFixed(5)} g`,
+                          "Amplitude",
+                        ]}
                         labelFormatter={(l) => `${Number(l).toFixed(2)} Hz`}
                       />
                       <Bar dataKey="amp" fill="hsl(var(--primary))" isAnimationActive={false} />
@@ -447,6 +454,7 @@ export function Analytics() {
           window={selectedWindow}
           waveform={waveform}
           eligibility={eligibility}
+          staticGravityG={recon?.staticGravityMagnitude}
         />
 
         <Card>
@@ -463,7 +471,7 @@ export function Analytics() {
                   <thead>
                     <tr className="text-left text-muted-foreground">
                       <th className="py-1">Hz</th>
-                      <th className="py-1">Amplitude (g)</th>
+                      <th className="py-1">Amplitude</th>
                       <th className="py-1">Spectrum</th>
                       <th className="py-1">Equiv. RPM (not measured)</th>
                     </tr>
@@ -472,7 +480,7 @@ export function Analytics() {
                     {peaks.map((p) => (
                       <tr key={p.bin} className="border-t">
                         <td className="py-1 font-mono">{p.hz.toFixed(2)}</td>
-                        <td className="py-1 font-mono">{p.amplitude.toFixed(5)}</td>
+                        <td className="py-1 font-mono">{formatAccel(p.amplitude, unit)}</td>
                         <td className="py-1">{axis}</td>
                         <td className="py-1 font-mono">{(p.hz * 60).toFixed(0)}</td>
                       </tr>
@@ -486,72 +494,6 @@ export function Analytics() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Engineering RPM overlay</CardTitle>
-            <CardDescription>
-              Optional, unverified. Default 3000 RPM is an engineering assumption, not a measured
-              motor speed.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap items-end gap-3">
-            <div>
-              <Label htmlFor="rpm">Assumed RPM</Label>
-              <Input
-                id="rpm"
-                className="w-32"
-                value={rpmInput}
-                onChange={(e) => setRpmInput(e.target.value)}
-              />
-            </div>
-            <Button type="button" variant={rpmEnabled ? "default" : "outline"} onClick={() => setRpmEnabled((v) => !v)}>
-              {rpmEnabled ? "Hide harmonics" : "Show 1× / 2× / 3× (unverified)"}
-            </Button>
-            {rpmEnabled ? (
-              <p className="text-xs text-warning">
-                Assumed reference — not verified ({assumedRpm} RPM, 1× = {(assumedRpm / 60).toFixed(2)} Hz).
-                Harmonics at or beyond Nyquist are limited. This is not rated equipment speed.
-              </p>
-            ) : null}
-          </CardContent>
-        </Card>
-
-        {recon ? (
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Signal quality metrics</CardTitle>
-            </CardHeader>
-            <CardContent className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
-              <div>
-                <p className="text-[11px] text-muted-foreground">Combined RMS</p>
-                <p className="font-medium">{fmtDecimal2(recon.combinedRms)} g</p>
-              </div>
-              <div>
-                <p className="text-[11px] text-muted-foreground">Vector peak</p>
-                <p className="font-medium">{fmtDecimal2(recon.vectorPeak)} g</p>
-              </div>
-              <div>
-                <p className="text-[11px] text-muted-foreground">Crest factor</p>
-                <p className="font-medium">{fmtDecimal2(recon.crestFactor)}</p>
-              </div>
-              <div>
-                <p className="text-[11px] text-muted-foreground">Static |g|</p>
-                <p className="font-medium">{fmtDecimal2(recon.staticGravityMagnitude)} g</p>
-              </div>
-              <div>
-                <p className="text-[11px] text-muted-foreground">Δf</p>
-                <p className="font-medium">
-                  {recon.nominalCount ? (recon.sampleRateHz / recon.nominalCount).toFixed(3) : "—"} Hz
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-muted-foreground">Nyquist</p>
-                <p className="font-medium">{(recon.sampleRateHz / 2).toFixed(0)} Hz</p>
-              </div>
-            </CardContent>
-          </Card>
-        ) : null}
-
-        <Card>
-          <CardHeader>
             <CardTitle className="text-base">Engineering interpretation</CardTitle>
             <CardDescription>
               Evidence-based notes for the selected capture. Combined spectrum is RSS of axis
@@ -562,7 +504,7 @@ export function Analytics() {
             {dominant ? (
               <p>
                 Dominant combined/selected component near {dominant.hz.toFixed(2)} Hz (amplitude{" "}
-                {dominant.amplitude.toFixed(5)} g). A ~43.3 Hz component, if present, is not
+                {formatAccel(dominant.amplitude, unit)}). A ~43.3 Hz component, if present, is not
                 established as rotational, hydraulic, or fault-related.
               </p>
             ) : (

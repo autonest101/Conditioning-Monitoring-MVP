@@ -86,10 +86,17 @@ export function TelemetryTrendChart({
                     const seq = p?.seq != null ? `seq ${p.seq}` : "";
                     return [rec, seq].filter(Boolean).join(" · ");
                   }}
-                  formatter={(value, name) => [
-                    value == null ? "—" : formatAccel((unit === "mg" ? Number(value) / 1000 : Number(value)), unit),
-                    name === "rms" ? "RMS" : "Peak",
-                  ]}
+                  formatter={(value, name) => {
+                    const key = String(name ?? "").toLowerCase();
+                    const series = key === "rms" ? "RMS" : key === "peak" ? "Peak" : String(name);
+                    const g =
+                      value == null
+                        ? null
+                        : unit === "mg"
+                          ? Number(value) / 1000
+                          : Number(value);
+                    return [g == null ? "—" : formatAccel(g, unit), series];
+                  }}
                 />
                 <Legend />
                 <Line type="linear" dataKey="rms" name="RMS" stroke="hsl(var(--primary))" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />

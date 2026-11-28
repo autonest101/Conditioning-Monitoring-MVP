@@ -199,10 +199,7 @@ export function PumpDetails() {
   }, [pumpId, trendRange]);
 
   const tech = parseTechnicalSpecs(row?.technical_specs);
-  const provisionalSpecs = isProvisionalVerification(
-    row?.specification_verification_status as string | null,
-    row?.technical_specs
-  );
+  const provisionalSpecs = isProvisionalVerification(row?.technical_specs);
   const specsComplete = Boolean(row?.model && row?.rated_power_kw != null && row?.rated_rpm != null);
   const baseline = evaluateBaseline({
     validCount,
@@ -274,10 +271,19 @@ export function PumpDetails() {
                 <Spec k="Manufacturer" v={displayOrNA(row?.manufacturer as string)} />
                 <Spec k="Model" v={displayOrNA(row?.model as string)} />
                 <Spec k="Serial number" v={displayOrNA(row?.serial_number as string)} />
-                <Spec k="Application" v={displayOrNA(row?.application as string)} />
+                <Spec
+                  k="Application"
+                  v={
+                    (row?.application as string)?.trim()
+                      ? displayOrNA(row?.application as string)
+                      : formatMachineType(tech.pumpService)
+                  }
+                />
                 <Spec
                   k="Mounting orientation"
-                  v={formatMachineType(row?.mounting_orientation as string)}
+                  v={formatMachineType(
+                    (row?.mounting_orientation as string) || tech.pumpConfiguration
+                  )}
                 />
                 <Spec
                   k="Rated power"

@@ -8,7 +8,7 @@ export const PUMP_DETAIL_COLUMNS =
   "id,name,location,model,install_date,last_maintenance,status,fleet_id,module_id,hub_id," +
   "pump_code,type,rated_power_kw,rated_rpm,asset_category,asset_subcategory,machine_type," +
   "criticality_band,manufacturer,serial_number,application,mounting_orientation," +
-  "asset_photo_path,nameplate_photo_path,technical_specs,specification_verification_status";
+  "asset_photo_path,nameplate_photo_path,technical_specs";
 
 export const PUMP_INSIGHTS_COLUMNS =
   "id,pump_id,tenant_id,health_score,failure_type,severity,recommendation,tat_hours,generated_at," +

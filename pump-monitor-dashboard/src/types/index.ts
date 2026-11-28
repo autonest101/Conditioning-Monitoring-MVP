@@ -24,7 +24,6 @@ export interface Pump {
   assetPhotoPath?: string | null;
   nameplatePhotoPath?: string | null;
   technicalSpecs?: Record<string, unknown> | null;
-  specificationVerificationStatus?: string | null;
   criticalityBand?: string | null;
   costPerHour?: number | null;
   plannedMaintenanceCost?: number | null;

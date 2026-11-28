@@ -54,11 +54,13 @@ export function parseTechnicalSpecs(raw: unknown): {
   ratedFlowM3h: number | null;
   ratedHeadM: number | null;
   verificationStatus: string | null;
+  pumpService: string | null;
+  pumpConfiguration: string | null;
 } {
   const spec = asRecord(raw);
   let lps = firstNum(spec, [
-    "rated_flow_l_s",
     "rated_flow_lps",
+    "rated_flow_l_s",
     "flow_lps",
     "flow_l_s",
     "rated_flow_ls",
@@ -76,15 +78,12 @@ export function parseTechnicalSpecs(raw: unknown): {
     ratedFlowM3h: m3h,
     ratedHeadM: firstNum(spec, ["rated_head_m", "head_m", "rated_head"]),
     verificationStatus: str(spec.specification_verification_status),
+    pumpService: str(spec.pump_service),
+    pumpConfiguration: str(spec.pump_configuration),
   };
 }
 
-export function isProvisionalVerification(
-  columnStatus: string | null | undefined,
-  specsRaw: unknown
-): boolean {
-  const fromCol = (columnStatus ?? "").trim().toUpperCase();
-  if (fromCol === "PROVISIONAL") return true;
-  const fromJson = (parseTechnicalSpecs(specsRaw).verificationStatus ?? "").trim().toUpperCase();
-  return fromJson === "PROVISIONAL";
+export function isProvisionalVerification(specsRaw: unknown): boolean {
+  const status = (parseTechnicalSpecs(specsRaw).verificationStatus ?? "").trim().toUpperCase();
+  return status === "PROVISIONAL";
 }
